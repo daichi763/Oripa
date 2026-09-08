@@ -1,0 +1,416 @@
+// ===== 実施画面(フロント) =====
+(() => {
+  const app = document.getElementById('app')
+  const state = {
+    view: 'list',        // list | detail | select | fx | result | history
+    oripas: [],
+    current: null,       // {oripa, prizes, drawn_count}
+    ticketCount: 0,
+    selected: new Set(),
+    drawnInRange: new Set(),
+    page: 0,
+    pageSize: 500,
+    sortMode: 'asc',     // asc | remain
+    lastResult: null
+  }
+  const yen = n => Number(n || 0).toLocaleString('ja-JP')
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]))
+  // 白背景で見える表示色(白ランクはグレー化)
+  const dispC = rank => rank <= 0 ? '#94a3b8' : (rank === 1 ? '#9ca3af' : VideoFX.COLORS[rank].css)
+  // 演出動画一覧を事前に読み込んでおく(演出開始を高速化)
+  VideoFX.loadList()
+
+  // ---------- 共通UI ----------
+  function muteBtn() {
+    return `<button id="mute-btn" class="fixed top-4 right-4 z-[60] w-12 h-12 rounded-full bg-white hover:bg-slate-100 border border-slate-300 shadow text-xl">
+      <i class="fas ${SFX.muted ? 'fa-volume-xmark text-red-500' : 'fa-volume-high text-slate-700'}"></i></button>`
+  }
+  function bindMute() {
+    const b = document.getElementById('mute-btn')
+    if (b) b.onclick = () => { SFX.toggleMute(); b.querySelector('i').className = `fas ${SFX.muted ? 'fa-volume-xmark text-red-500' : 'fa-volume-high text-slate-700'}` }
+  }
+  function toast(text, isErr = false) {
+    const t = document.createElement('div')
+    t.className = `fixed top-6 left-1/2 -translate-x-1/2 z-[99] px-6 py-3 rounded-xl font-bold text-white shadow-2xl ${isErr ? 'bg-red-600' : 'bg-emerald-600'}`
+    t.textContent = text
+    document.body.appendChild(t)
+    setTimeout(() => t.remove(), 2800)
+    if (isErr) SFX.error()
+  }
+  function thumbHtml(o, cls = '') {
+    if (o.thumbnail) return `<img src="${o.thumbnail}" class="w-full h-full object-cover ${cls}" alt="${esc(o.name)}">`
+    return `<div class="w-full h-full flex items-center justify-center bg-gradient-to-br from-amber-50 via-white to-orange-100 ${cls}">
+      <div class="text-center px-4"><i class="fas fa-gift text-5xl text-amber-400 mb-3"></i>
+      <div class="text-2xl font-black text-slate-700">${esc(o.name)}</div></div></div>`
+  }
+
+  // ---------- 一覧 ----------
+  async function renderList() {
+    state.view = 'list'
+    const { data } = await axios.get('/api/oripas')
+    state.oripas = data.oripas
+    app.innerHTML = `
+      ${muteBtn()}
+      <div class="w-full h-full flex flex-col bg-gradient-to-b from-white via-slate-50 to-white overflow-hidden">
+        <header class="flex items-center justify-between px-8 py-4 border-b border-amber-300 bg-white">
+          <h1 class="text-3xl font-black tracking-wider text-amber-600"><i class="fas fa-clover mr-3"></i>トレカカフェ クラブクラブ <span class="text-slate-800 text-2xl ml-2">オリパ抽選</span></h1>
+          <button id="history-btn" class="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 shadow-sm font-bold mr-16"><i class="fas fa-clock-rotate-left mr-2"></i>抽選履歴</button>
+        </header>
+        <main class="flex-1 overflow-y-auto nice-scroll p-8">
+          ${state.oripas.length === 0
+            ? `<div class="h-full flex items-center justify-center text-slate-500 text-2xl"><i class="fas fa-box-open mr-3"></i>現在販売中のオリパはありません</div>`
+            : `<div class="grid grid-cols-2 lg:grid-cols-3 gap-8">${state.oripas.map(o => {
+              const remain = o.total_tickets - o.drawn_count
+              const pct = Math.round((o.drawn_count / o.total_tickets) * 100)
+              return `<article class="oripa-thumb rounded-2xl overflow-hidden bg-white border-2 border-amber-300 shadow-lg" data-id="${o.id}">
+                <div class="aspect-video relative">${thumbHtml(o)}
+                  ${remain === 0 ? '<div class="absolute inset-0 bg-white/75 flex items-center justify-center"><span class="text-4xl font-black text-red-500 rotate-[-12deg] border-4 border-red-500 px-6 py-2 rounded bg-white/80">SOLD OUT</span></div>' : ''}
+                </div>
+                <div class="p-5">
+                  <h2 class="text-xl font-bold truncate">${esc(o.name)}</h2>
+                  <div class="flex items-center justify-between mt-2">
+                    <span class="text-2xl font-black text-amber-600">¥${yen(o.price_per_ticket)}<span class="text-sm text-slate-400 font-normal"> /口</span></span>
+                    <span class="text-lg font-bold ${remain < o.total_tickets * .1 ? 'text-red-500' : 'text-emerald-600'}">残り ${yen(remain)}<span class="text-sm text-slate-400 font-normal">/${yen(o.total_tickets)}口</span></span>
+                  </div>
+                  <div class="mt-3 h-2.5 rounded-full bg-slate-200 overflow-hidden"><div class="h-full rounded-full bg-gradient-to-r from-amber-500 to-red-500" style="width:${pct}%"></div></div>
+                </div>
+              </article>`
+            }).join('')}</div>`}
+        </main>
+      </div>`
+    bindMute()
+    document.getElementById('history-btn').onclick = () => { SFX.tap(); renderHistory() }
+    app.querySelectorAll('.oripa-thumb').forEach(el => el.onclick = () => { SFX.tap(); openDetail(Number(el.dataset.id)) })
+  }
+
+  // ---------- 詳細(サムネ大画面 + 購入開始) ----------
+  async function openDetail(id) {
+    const { data } = await axios.get(`/api/oripas/${id}`)
+    state.current = data
+    renderDetail()
+  }
+  function renderDetail() {
+    state.view = 'detail'
+    const { oripa: o, prizes, drawn_count } = state.current
+    const remain = o.total_tickets - drawn_count
+    const wins = prizes.filter(p => p.kind === 'win')
+    app.innerHTML = `
+      ${muteBtn()}
+      <div class="w-full h-full relative overflow-hidden bg-white">
+        <div class="absolute inset-0">${thumbHtml(o)}</div>
+        <div class="absolute inset-0 bg-gradient-to-t from-white via-white/40 to-white/10"></div>
+        <button id="back-btn" class="absolute top-4 left-4 z-20 px-5 py-2.5 rounded-xl bg-white/90 hover:bg-white border border-slate-300 text-slate-700 shadow font-bold"><i class="fas fa-arrow-left mr-2"></i>一覧へ</button>
+        <div class="absolute inset-x-0 bottom-0 z-10 p-8 flex items-end justify-between gap-8">
+          <div class="min-w-0">
+            <h1 class="text-4xl md:text-5xl font-black text-slate-900" style="text-shadow:0 1px 10px rgba(255,255,255,.95)">${esc(o.name)}</h1>
+            <div class="flex items-center gap-6 mt-3 text-2xl font-bold">
+              <span class="text-amber-600">¥${yen(o.price_per_ticket)}/口</span>
+              <span class="${remain < o.total_tickets * .1 ? 'text-red-500' : 'text-emerald-600'}">残り ${yen(remain)}口</span>
+            </div>
+            <div class="flex gap-2 mt-4 flex-wrap max-w-2xl">
+              ${wins.slice(0, 8).map(p => {
+                const cc = dispC(p.rank)
+                return `<span class="px-3 py-1.5 rounded-lg text-sm font-bold border-2 bg-white/90 shadow-sm" style="border-color:${cc};color:${cc}">${esc(p.name)} 残${p.quantity - p.drawn}</span>`
+              }).join('')}
+            </div>
+          </div>
+          ${remain > 0 ? `<button id="buy-btn" class="btn-glow shrink-0 px-12 py-6 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-3xl font-black text-white">
+            <i class="fas fa-play mr-3"></i>購入して抽選する</button>`
+          : `<div class="shrink-0 px-12 py-6 rounded-2xl bg-white text-3xl font-black text-red-500 border-4 border-red-400 shadow-lg">SOLD OUT</div>`}
+        </div>
+      </div>`
+    bindMute()
+    document.getElementById('back-btn').onclick = () => { SFX.tap(); renderList() }
+    const bb = document.getElementById('buy-btn')
+    if (bb) bb.onclick = () => { SFX.tap(); staffModal() }
+  }
+
+  // ---------- 店員入力モーダル(口数+パスワード) ----------
+  function staffModal() {
+    const o = state.current.oripa
+    const remain = o.total_tickets - state.current.drawn_count
+    const max = Math.min(remain, 500)
+    const m = document.createElement('div')
+    m.className = 'fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm'
+    m.innerHTML = `
+      <div class="bg-white border-2 border-amber-300 shadow-2xl rounded-2xl p-8 w-[520px] max-w-[92vw]">
+        <h2 class="text-2xl font-black text-amber-600 mb-1"><i class="fas fa-user-tie mr-2"></i>店員確認</h2>
+        <p class="text-slate-400 mb-6">購入口数とパスワードを入力してください</p>
+        <label class="block mb-4">
+          <span class="text-sm font-bold text-slate-600">購入口数(残り${yen(remain)}口/1回最大${yen(max)}口)</span>
+          <div class="flex items-center gap-3 mt-1">
+            <button class="cnt-adj w-14 h-14 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 text-2xl font-black" data-d="-1">−</button>
+            <input id="ticket-count" type="number" min="1" max="${max}" value="1" class="flex-1 h-14 rounded-xl bg-white border border-slate-300 text-center text-3xl font-black text-slate-800">
+            <button class="cnt-adj w-14 h-14 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 text-2xl font-black" data-d="1">+</button>
+          </div>
+          <div class="flex gap-2 mt-2">${[1, 5, 10, 20, 50].filter(v => v <= max).map(v => `<button class="cnt-set flex-1 py-2 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-bold hover:bg-slate-200" data-v="${v}">${v}口</button>`).join('')}</div>
+        </label>
+        <div id="price-view" class="text-right text-xl font-bold text-amber-600 mb-4">合計 ¥${yen(o.price_per_ticket)}</div>
+        <label class="block mb-6">
+          <span class="text-sm font-bold text-slate-600">スタッフパスワード</span>
+          <input id="staff-pass" type="password" inputmode="numeric" class="w-full h-14 mt-1 rounded-xl bg-white border border-slate-300 text-center text-2xl tracking-[.5em] text-slate-800" placeholder="****">
+        </label>
+        <div class="flex gap-3">
+          <button id="modal-cancel" class="flex-1 py-4 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 font-bold text-lg">キャンセル</button>
+          <button id="modal-ok" class="flex-1 py-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-lg text-white">番号選択へ <i class="fas fa-arrow-right ml-1"></i></button>
+        </div>
+      </div>`
+    document.body.appendChild(m)
+    const cntInput = m.querySelector('#ticket-count')
+    const updPrice = () => {
+      let v = Math.max(1, Math.min(max, Number(cntInput.value) || 1))
+      m.querySelector('#price-view').textContent = `合計 ¥${yen(v * o.price_per_ticket)}`
+    }
+    cntInput.oninput = updPrice
+    m.querySelectorAll('.cnt-adj').forEach(b => b.onclick = () => { SFX.tap(); cntInput.value = Math.max(1, Math.min(max, (Number(cntInput.value) || 1) + Number(b.dataset.d))); updPrice() })
+    m.querySelectorAll('.cnt-set').forEach(b => b.onclick = () => { SFX.tap(); cntInput.value = b.dataset.v; updPrice() })
+    m.querySelector('#modal-cancel').onclick = () => { SFX.tap(); m.remove() }
+    m.querySelector('#modal-ok').onclick = async () => {
+      SFX.tap()
+      const count = Math.max(1, Math.min(max, Number(cntInput.value) || 0))
+      const pass = m.querySelector('#staff-pass').value
+      if (!pass) return toast('パスワードを入力してください', true)
+      const { data } = await axios.post('/api/auth/verify', { password: pass, scope: 'draw' })
+      if (!data.ok) return toast('パスワードが違います', true)
+      state.ticketCount = count
+      state.drawPass = pass
+      state.selected = new Set()
+      state.page = 0
+      state.sortMode = 'asc'
+      m.remove()
+      SFX.ok()
+      renderSelect()
+    }
+  }
+
+  // ---------- 番号選択 ----------
+  async function fetchRange() {
+    const o = state.current.oripa
+    const from = state.page * state.pageSize + 1
+    const to = Math.min(o.total_tickets, (state.page + 1) * state.pageSize)
+    const { data } = await axios.get(`/api/oripas/${o.id}/range`, { params: { from, to } })
+    state.drawnInRange = new Set(data.drawn)
+    return { from, to }
+  }
+  async function renderSelect() {
+    state.view = 'select'
+    const o = state.current.oripa
+    const { from, to } = await fetchRange()
+    const totalPages = Math.ceil(o.total_tickets / state.pageSize)
+    let nums = []
+    for (let n = from; n <= to; n++) nums.push(n)
+    if (state.sortMode === 'remain') {
+      nums = [...nums.filter(n => !state.drawnInRange.has(n)), ...nums.filter(n => state.drawnInRange.has(n))]
+    }
+    const remainCnt = state.ticketCount - state.selected.size
+    app.innerHTML = `
+      ${muteBtn()}
+      <div class="w-full h-full flex flex-col bg-slate-50">
+        <header class="flex items-center justify-between px-6 py-3 border-b border-amber-300 bg-white gap-4 flex-wrap">
+          <div class="flex items-center gap-4">
+            <button id="back-btn" class="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-arrow-left"></i></button>
+            <h1 class="text-xl font-black truncate max-w-[30vw]">${esc(o.name)}</h1>
+          </div>
+          <div class="flex items-center gap-3 flex-wrap">
+            <div class="px-5 py-2 rounded-xl bg-amber-50 border border-amber-400 text-amber-600 font-black text-xl">
+              あと <span id="remain-count" class="text-3xl">${remainCnt}</span> 個選べます
+            </div>
+            <button id="sort-btn" class="px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-sort mr-1"></i>${state.sortMode === 'asc' ? '番号順' : '残数字優先'}</button>
+            <button id="random-btn" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-bold"><i class="fas fa-dice mr-1"></i>残り分ランダム</button>
+            <button id="clear-btn" class="px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-eraser mr-1"></i>クリア</button>
+            <button id="start-btn" class="btn-glow px-8 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-lg text-white ${state.selected.size === state.ticketCount ? '' : 'opacity-40 pointer-events-none'}">
+              <i class="fas fa-bolt mr-2"></i>抽選スタート!</button>
+          </div>
+        </header>
+        <div class="px-6 py-2 flex items-center justify-between text-sm text-slate-500 border-b border-slate-200 bg-white">
+          <div>選択中: <span id="sel-view" class="text-amber-600 font-bold">${[...state.selected].sort((a, b) => a - b).slice(0, 30).join(', ')}${state.selected.size > 30 ? ` 他${state.selected.size - 30}件` : ''}</span></div>
+          ${totalPages > 1 ? `<div class="flex items-center gap-2">
+            <button id="pg-prev" class="px-3 py-1 rounded bg-white border border-slate-300 text-slate-600 ${state.page === 0 ? 'opacity-30 pointer-events-none' : ''}"><i class="fas fa-chevron-left"></i></button>
+            <select id="pg-sel" class="bg-white border border-slate-300 rounded px-2 py-1 text-slate-700">
+              ${Array.from({ length: totalPages }, (_, i) => `<option value="${i}" ${i === state.page ? 'selected' : ''}>${i * state.pageSize + 1}〜${Math.min(o.total_tickets, (i + 1) * state.pageSize)}</option>`).join('')}
+            </select>
+            <button id="pg-next" class="px-3 py-1 rounded bg-white border border-slate-300 text-slate-600 ${state.page >= totalPages - 1 ? 'opacity-30 pointer-events-none' : ''}"><i class="fas fa-chevron-right"></i></button>
+          </div>` : ''}
+        </div>
+        <main class="flex-1 overflow-y-auto nice-scroll p-5">
+          <div class="numgrid">${nums.map(n => {
+            const drawn = state.drawnInRange.has(n)
+            const sel = state.selected.has(n)
+            return `<div class="numcell ${drawn ? 'drawn' : ''} ${sel ? 'sel' : ''}" data-n="${n}">${n}</div>`
+          }).join('')}</div>
+        </main>
+      </div>`
+    bindMute()
+    document.getElementById('back-btn').onclick = () => { SFX.tap(); renderDetail() }
+    document.getElementById('sort-btn').onclick = () => { SFX.tap(); state.sortMode = state.sortMode === 'asc' ? 'remain' : 'asc'; renderSelect() }
+    document.getElementById('clear-btn').onclick = () => { SFX.tap(); state.selected.clear(); renderSelect() }
+    const pgSel = document.getElementById('pg-sel')
+    if (pgSel) {
+      pgSel.onchange = () => { state.page = Number(pgSel.value); renderSelect() }
+      document.getElementById('pg-prev').onclick = () => { state.page--; renderSelect() }
+      document.getElementById('pg-next').onclick = () => { state.page++; renderSelect() }
+    }
+    document.getElementById('random-btn').onclick = async () => {
+      SFX.tap()
+      const need = state.ticketCount - state.selected.size
+      if (need <= 0) return toast('もう選択済みです', true)
+      const { data } = await axios.post(`/api/oripas/${o.id}/random`, { count: need, exclude: [...state.selected] })
+      if (!data.numbers || data.numbers.length === 0) return toast('選べる番号が見つかりません', true)
+      data.numbers.forEach(n => { if (state.selected.size < state.ticketCount) state.selected.add(n) })
+      SFX.ok()
+      renderSelect()
+    }
+    app.querySelectorAll('.numcell:not(.drawn)').forEach(cell => {
+      cell.onclick = () => {
+        const n = Number(cell.dataset.n)
+        if (state.selected.has(n)) {
+          state.selected.delete(n); cell.classList.remove('sel'); SFX.deselect()
+        } else {
+          if (state.selected.size >= state.ticketCount) { toast(`選べるのは${state.ticketCount}個までです`, true); return }
+          state.selected.add(n); cell.classList.add('sel'); SFX.select()
+        }
+        document.getElementById('remain-count').textContent = state.ticketCount - state.selected.size
+        document.getElementById('sel-view').textContent = [...state.selected].sort((a, b) => a - b).slice(0, 30).join(', ') + (state.selected.size > 30 ? ` 他${state.selected.size - 30}件` : '')
+        const sb = document.getElementById('start-btn')
+        sb.classList.toggle('opacity-40', state.selected.size !== state.ticketCount)
+        sb.classList.toggle('pointer-events-none', state.selected.size !== state.ticketCount)
+      }
+    })
+    document.getElementById('start-btn').onclick = () => startDraw()
+  }
+
+  // ---------- 抽選実行 → 演出 → 結果 ----------
+  async function startDraw() {
+    SFX.unlock()
+    const o = state.current.oripa
+    let res
+    try {
+      const { data } = await axios.post(`/api/oripas/${o.id}/draw`, { password: state.drawPass, numbers: [...state.selected] })
+      res = data
+    } catch (e) {
+      const msg = e.response?.data?.error || '抽選に失敗しました'
+      toast(msg, true)
+      if (e.response?.status === 409) {
+        (e.response.data.conflict || []).forEach(n => state.selected.delete(n))
+        renderSelect()
+      }
+      return
+    }
+    state.lastResult = res
+    state.view = 'fx'
+    // 抽選中の背景(動画オーバーレイの下に敷く)
+    app.innerHTML = `<div class="w-full h-full flex items-center justify-center bg-black text-white">
+      <div class="text-center"><i class="fas fa-circle-notch fa-spin text-5xl mb-4"></i><div class="text-2xl font-black">抽選中…</div></div></div>`
+    // セッション内の最高ランクに応じた演出動画を1本再生(演出動画未登録ならスキップ)
+    await VideoFX.play({ bestRank: res.bestRank })
+    renderResult(res)
+  }
+
+  function resultCardsHtml(results) {
+    return results.map((r, i) => {
+      const C = VideoFX.COLORS[r.kind === 'win' ? r.rank : 0]
+      const isWin = r.kind === 'win'
+      return `<div class="rounded-xl overflow-hidden border-2 bg-white ${isWin ? 'shadow-md' : 'opacity-75'}" style="border-color:${isWin ? dispC(r.rank) : '#cbd5e1'};animation:bannerPop .5s ${i * 0.08}s both">
+        <div class="aspect-square bg-slate-100 relative">
+          ${r.image ? `<img src="${r.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-5xl">${isWin ? '🎁' : '💧'}</div>`}
+          <span class="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-black/60 text-white text-xs font-bold">No.${r.number}</span>
+          ${isWin ? `<span class="absolute top-1.5 right-1.5 px-2 py-0.5 rounded text-xs font-black" style="background:${dispC(r.rank)};color:#fff">${C.label}</span>` : ''}
+        </div>
+        <div class="p-2 text-center ${isWin ? 'bg-white' : 'bg-slate-50'}">
+          <div class="text-sm font-bold truncate" style="color:${isWin ? dispC(r.rank) : '#94a3b8'}">${esc(r.name)}</div>
+          <div class="text-xs font-black ${isWin ? 'text-amber-600' : 'text-slate-400'}">${isWin ? '✨ あたり' : 'ハズレ'}</div>
+        </div>
+      </div>`
+    }).join('')
+  }
+
+  function renderResult(res) {
+    state.view = 'result'
+    const wins = res.results.filter(r => r.kind === 'win')
+    const best = res.bestRank
+    app.innerHTML = `
+      ${muteBtn()}
+      <div class="w-full h-full flex flex-col bg-gradient-to-b from-white via-slate-50 to-white">
+        <header class="text-center py-5 border-b border-amber-300 bg-white">
+          <h1 class="text-4xl font-black" style="color:${wins.length ? dispC(best) : '#94a3b8'}">
+            ${wins.length ? `<i class="fas fa-crown mr-3"></i>おめでとうございます!あたり ${wins.length}枚!` : '残念…また挑戦してね!'}
+          </h1>
+          <p class="text-slate-400 mt-1">${esc(res.oripaName)}|${res.results.length}口 抽選結果</p>
+        </header>
+        <main class="flex-1 overflow-y-auto nice-scroll p-6">
+          ${wins.length ? `<h2 class="text-xl font-black text-amber-600 mb-3"><i class="fas fa-star mr-2"></i>あたり</h2>
+            <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4 mb-8">${resultCardsHtml(wins)}</div>` : ''}
+          <h2 class="text-xl font-black text-slate-400 mb-3">全結果(${res.results.length}口)</h2>
+          <div class="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-9 gap-3">${resultCardsHtml(res.results)}</div>
+        </main>
+        <footer class="flex items-center justify-center gap-4 p-5 border-t border-slate-200 bg-white">
+          <button id="again-btn" class="px-8 py-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-xl text-white btn-glow"><i class="fas fa-rotate mr-2"></i>同じオリパをもう一度</button>
+          <button id="home-btn" class="px-8 py-4 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold text-xl"><i class="fas fa-home mr-2"></i>トップへ</button>
+        </footer>
+      </div>`
+    bindMute()
+    document.getElementById('again-btn').onclick = () => { SFX.tap(); openDetail(state.current.oripa.id) }
+    document.getElementById('home-btn').onclick = () => { SFX.tap(); renderList() }
+  }
+
+  // ---------- 履歴 ----------
+  async function renderHistory() {
+    state.view = 'history'
+    const { data } = await axios.get('/api/sessions', { params: { limit: 50 } })
+    app.innerHTML = `
+      ${muteBtn()}
+      <div class="w-full h-full flex flex-col bg-slate-50">
+        <header class="flex items-center gap-4 px-6 py-4 border-b border-amber-300 bg-white">
+          <button id="back-btn" class="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-arrow-left"></i></button>
+          <h1 class="text-2xl font-black text-amber-600"><i class="fas fa-clock-rotate-left mr-2"></i>抽選履歴</h1>
+        </header>
+        <main class="flex-1 overflow-y-auto nice-scroll p-6">
+          ${data.sessions.length === 0 ? '<div class="text-center text-slate-500 text-xl mt-20">履歴はまだありません</div>'
+          : `<div class="space-y-3 max-w-4xl mx-auto">${data.sessions.map(s => {
+            const C = VideoFX.COLORS[s.best_rank]
+            return `<button class="hist-row w-full flex items-center justify-between px-6 py-4 rounded-xl bg-white border border-slate-200 hover:border-amber-400 shadow-sm text-left" data-id="${s.id}">
+              <div>
+                <div class="font-bold text-lg">${esc(s.oripa_name)}</div>
+                <div class="text-sm text-slate-400">${new Date(s.created_at + 'Z').toLocaleString('ja-JP')}|${s.ticket_count}口</div>
+              </div>
+              <div class="flex items-center gap-3">
+                <span class="px-3 py-1.5 rounded-lg font-black text-sm" style="background:${s.best_rank > 0 ? dispC(s.best_rank) : '#e2e8f0'};color:${s.best_rank > 0 ? '#fff' : '#64748b'}">${s.best_rank > 0 ? '最高:' + C.label : 'ハズレ'}</span>
+                <i class="fas fa-chevron-right text-slate-500"></i>
+              </div>
+            </button>`
+          }).join('')}</div>`}
+        </main>
+      </div>`
+    bindMute()
+    document.getElementById('back-btn').onclick = () => { SFX.tap(); renderList() }
+    app.querySelectorAll('.hist-row').forEach(el => el.onclick = async () => {
+      SFX.tap()
+      const { data } = await axios.get(`/api/sessions/${el.dataset.id}`)
+      const s = data.session
+      state.lastResult = { results: s.results, bestRank: s.best_rank, oripaName: s.oripa_name }
+      renderHistoryDetail(s)
+    })
+  }
+  function renderHistoryDetail(s) {
+    const wins = s.results.filter(r => r.kind === 'win')
+    app.innerHTML = `
+      ${muteBtn()}
+      <div class="w-full h-full flex flex-col bg-slate-50">
+        <header class="flex items-center gap-4 px-6 py-4 border-b border-amber-300 bg-white">
+          <button id="back-btn" class="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-arrow-left"></i></button>
+          <div>
+            <h1 class="text-2xl font-black">${esc(s.oripa_name)}</h1>
+            <p class="text-sm text-slate-400">${new Date(s.created_at + 'Z').toLocaleString('ja-JP')}|${s.ticket_count}口|あたり${wins.length}枚</p>
+          </div>
+        </header>
+        <main class="flex-1 overflow-y-auto nice-scroll p-6">
+          <div class="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-9 gap-3">${resultCardsHtml(s.results)}</div>
+        </main>
+      </div>`
+    bindMute()
+    document.getElementById('back-btn').onclick = () => { SFX.tap(); renderHistory() }
+  }
+
+  // 初期表示
+  renderList()
+})()

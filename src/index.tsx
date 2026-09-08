@@ -1,0 +1,574 @@
+import { Hono } from 'hono'
+import { cors } from 'hono/cors'
+import { frontPage, adminPage } from './pages'
+
+type Bindings = { DB: D1Database; R2: R2Bucket }
+
+const app = new Hono<{ Bindings: Bindings }>()
+app.use('/api/*', cors())
+
+// ---------- pages ----------
+app.get('/', (c) => c.html(frontPage))
+app.get('/admin', (c) => c.html(adminPage))
+app.get('/favicon.ico', (c) => c.redirect('/static/favicon.svg'))
+
+const CHUNK = 20000
+const MAX_TOTAL = 100000
+const MAX_DRAW_PER_SESSION = 500
+
+// ---------- helpers ----------
+async function getSetting(db: D1Database, key: string): Promise<string> {
+  const r = await db.prepare('SELECT value FROM settings WHERE key=?').bind(key).first<{ value: string }>()
+  return r?.value ?? ''
+}
+async function setSetting(db: D1Database, key: string, value: string) {
+  await db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(key, value).run()
+}
+
+// buffered crypto random int in [0, n)
+function makeRand() {
+  let buf = new Uint32Array(4096)
+  let pos = buf.length
+  return (n: number): number => {
+    if (n <= 1) return 0
+    const limit = Math.floor(0x100000000 / n) * n
+    while (true) {
+      if (pos >= buf.length) { crypto.getRandomValues(buf); pos = 0 }
+      const v = buf[pos++]
+      if (v < limit) return v % n
+    }
+  }
+}
+
+function shuffle(arr: Uint16Array) {
+  const rand = makeRand()
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = rand(i + 1)
+    const t = arr[i]; arr[i] = arr[j]; arr[j] = t
+  }
+}
+
+async function loadChunkMap(db: D1Database, oripaId: number, chunkNos: number[]): Promise<Map<number, number[]>> {
+  const map = new Map<number, number[]>()
+  for (const no of chunkNos) {
+    const r = await db.prepare('SELECT data FROM ticket_chunks WHERE oripa_id=? AND chunk_no=?').bind(oripaId, no).first<{ data: string }>()
+    if (r) map.set(no, JSON.parse(r.data))
+  }
+  return map
+}
+
+function prizeIdxOf(map: Map<number, number[]>, number: number): number {
+  const chunkNo = Math.floor((number - 1) / CHUNK)
+  const idx = (number - 1) % CHUNK
+  const arr = map.get(chunkNo)
+  return arr ? arr[idx] : -1
+}
+
+// query drawn numbers among a list (chunked IN to respect param limits)
+async function findDrawn(db: D1Database, oripaId: number, numbers: number[]): Promise<Set<number>> {
+  const drawn = new Set<number>()
+  for (let i = 0; i < numbers.length; i += 80) {
+    const part = numbers.slice(i, i + 80)
+    const ph = part.map(() => '?').join(',')
+    const rs = await db.prepare(`SELECT number FROM drawn_numbers WHERE oripa_id=? AND number IN (${ph})`).bind(oripaId, ...part).all<{ number: number }>()
+    for (const row of rs.results) drawn.add(row.number)
+  }
+  return drawn
+}
+
+async function adminAuth(c: any): Promise<boolean> {
+  const pass = c.req.header('x-admin-pass') || ''
+  return pass !== '' && pass === (await getSetting(c.env.DB, 'admin_password'))
+}
+
+// ---------- auth ----------
+app.post('/api/auth/verify', async (c) => {
+  const { password, scope } = await c.req.json()
+  const key = scope === 'admin' ? 'admin_password' : 'draw_password'
+  const ok = String(password ?? '') === (await getSetting(c.env.DB, key))
+  return c.json({ ok })
+})
+
+app.post('/api/admin/password', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const { newAdmin, newDraw } = await c.req.json()
+  if (newAdmin) await setSetting(c.env.DB, 'admin_password', String(newAdmin))
+  if (newDraw) await setSetting(c.env.DB, 'draw_password', String(newDraw))
+  return c.json({ ok: true })
+})
+
+// ---------- catalog ----------
+app.get('/api/admin/catalog', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const kind = c.req.query('kind')
+  const q = kind
+    ? c.env.DB.prepare('SELECT * FROM catalog_items WHERE kind=? ORDER BY id DESC').bind(kind)
+    : c.env.DB.prepare('SELECT * FROM catalog_items ORDER BY id DESC')
+  const rs = await q.all()
+  return c.json({ items: rs.results })
+})
+
+app.post('/api/admin/catalog', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const { kind, name, image, default_rank } = await c.req.json()
+  if (!name || (kind !== 'win' && kind !== 'lose')) return c.json({ error: 'invalid' }, 400)
+  const r = await c.env.DB.prepare('INSERT INTO catalog_items (kind,name,image,default_rank) VALUES (?,?,?,?)')
+    .bind(kind, name, image || null, kind === 'win' ? Math.min(6, Math.max(2, Number(default_rank) || 2)) : 0).run()
+  return c.json({ id: r.meta.last_row_id })
+})
+
+app.put('/api/admin/catalog/:id', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const { name, image, default_rank } = await c.req.json()
+  await c.env.DB.prepare('UPDATE catalog_items SET name=COALESCE(?,name), image=COALESCE(?,image), default_rank=COALESCE(?,default_rank) WHERE id=?')
+    .bind(name ?? null, image ?? null, default_rank ?? null, id).run()
+  return c.json({ ok: true })
+})
+
+app.delete('/api/admin/catalog/:id', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  await c.env.DB.prepare('DELETE FROM catalog_items WHERE id=?').bind(Number(c.req.param('id'))).run()
+  return c.json({ ok: true })
+})
+
+// ---------- oripas (admin) ----------
+app.get('/api/admin/oripas', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const rs = await c.env.DB.prepare(`
+    SELECT o.*, (SELECT COUNT(*) FROM drawn_numbers d WHERE d.oripa_id=o.id) AS drawn_count
+    FROM oripas o ORDER BY o.id DESC`).all()
+  return c.json({ oripas: rs.results })
+})
+
+app.post('/api/admin/oripas', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const { name, thumbnail, price_per_ticket, total_tickets } = await c.req.json()
+  const total = Number(total_tickets) || 0
+  if (!name) return c.json({ error: 'オリパ名は必須です' }, 400)
+  if (total < 1 || total > MAX_TOTAL) return c.json({ error: `総口数は1〜${MAX_TOTAL}で指定してください` }, 400)
+  const r = await c.env.DB.prepare('INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status) VALUES (?,?,?,?,\'draft\')')
+    .bind(name, thumbnail || null, Number(price_per_ticket) || 0, total).run()
+  return c.json({ id: r.meta.last_row_id })
+})
+
+app.put('/api/admin/oripas/:id', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const o = await c.env.DB.prepare('SELECT * FROM oripas WHERE id=?').bind(id).first<any>()
+  if (!o) return c.json({ error: 'not found' }, 404)
+  const { name, thumbnail, price_per_ticket, total_tickets } = await c.req.json()
+  if (total_tickets !== undefined && o.status !== 'draft') return c.json({ error: '公開確定後は総口数を変更できません' }, 400)
+  const total = total_tickets !== undefined ? Number(total_tickets) : o.total_tickets
+  if (total < 1 || total > MAX_TOTAL) return c.json({ error: `総口数は1〜${MAX_TOTAL}` }, 400)
+  await c.env.DB.prepare('UPDATE oripas SET name=COALESCE(?,name), thumbnail=COALESCE(?,thumbnail), price_per_ticket=COALESCE(?,price_per_ticket), total_tickets=? WHERE id=?')
+    .bind(name ?? null, thumbnail ?? null, price_per_ticket ?? null, total, id).run()
+  return c.json({ ok: true })
+})
+
+app.delete('/api/admin/oripas/:id', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM oripa_prizes WHERE oripa_id=?').bind(id),
+    c.env.DB.prepare('DELETE FROM ticket_chunks WHERE oripa_id=?').bind(id),
+    c.env.DB.prepare('DELETE FROM drawn_numbers WHERE oripa_id=?').bind(id),
+    c.env.DB.prepare('DELETE FROM oripas WHERE id=?').bind(id)
+  ])
+  return c.json({ ok: true })
+})
+
+// prizes composition (draft only)
+app.get('/api/admin/oripas/:id/prizes', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const rs = await c.env.DB.prepare('SELECT * FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(Number(c.req.param('id'))).all()
+  return c.json({ prizes: rs.results })
+})
+
+app.put('/api/admin/oripas/:id/prizes', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const o = await c.env.DB.prepare('SELECT * FROM oripas WHERE id=?').bind(id).first<any>()
+  if (!o) return c.json({ error: 'not found' }, 404)
+  if (o.status !== 'draft') return c.json({ error: '公開確定後は構成を変更できません' }, 400)
+  const { prizes } = await c.req.json() as { prizes: any[] }
+  if (!Array.isArray(prizes)) return c.json({ error: 'invalid' }, 400)
+  const stmts = [c.env.DB.prepare('DELETE FROM oripa_prizes WHERE oripa_id=?').bind(id)]
+  prizes.forEach((p, i) => {
+    stmts.push(c.env.DB.prepare('INSERT INTO oripa_prizes (oripa_id,idx,kind,name,image,rank,quantity) VALUES (?,?,?,?,?,?,?)')
+      .bind(id, i, p.kind === 'win' ? 'win' : 'lose', String(p.name || ''), p.image || null,
+        p.kind === 'win' ? Math.min(6, Math.max(2, Number(p.rank) || 2)) : 0, Math.max(0, Number(p.quantity) || 0)))
+  })
+  await c.env.DB.batch(stmts)
+  return c.json({ ok: true })
+})
+
+// publish: fix number assignment
+app.post('/api/admin/oripas/:id/publish', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const o = await c.env.DB.prepare('SELECT * FROM oripas WHERE id=?').bind(id).first<any>()
+  if (!o) return c.json({ error: 'not found' }, 404)
+  if (o.status !== 'draft') return c.json({ error: 'すでに確定済みです' }, 400)
+  const prizes = (await c.env.DB.prepare('SELECT * FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(id).all<any>()).results
+  if (prizes.length === 0) return c.json({ error: '景品が設定されていません' }, 400)
+  const sum = prizes.reduce((s: number, p: any) => s + p.quantity, 0)
+  if (sum !== o.total_tickets) return c.json({ error: `景品口数の合計(${sum})が総口数(${o.total_tickets})と一致しません` }, 400)
+  if (!prizes.some((p: any) => p.kind === 'win' && p.quantity > 0)) return c.json({ error: 'あたりが1つ以上必要です' }, 400)
+
+  // build & shuffle assignment
+  const arr = new Uint16Array(o.total_tickets)
+  let pos = 0
+  prizes.forEach((p: any) => { for (let k = 0; k < p.quantity; k++) arr[pos++] = p.idx })
+  shuffle(arr)
+
+  const stmts = []
+  for (let cno = 0; cno * CHUNK < arr.length; cno++) {
+    const part = Array.from(arr.slice(cno * CHUNK, (cno + 1) * CHUNK))
+    stmts.push(c.env.DB.prepare('INSERT INTO ticket_chunks (oripa_id,chunk_no,data) VALUES (?,?,?)').bind(id, cno, JSON.stringify(part)))
+  }
+  stmts.push(c.env.DB.prepare("UPDATE oripas SET status='published', published_at=CURRENT_TIMESTAMP WHERE id=?").bind(id))
+  await c.env.DB.batch(stmts)
+  return c.json({ ok: true })
+})
+
+app.post('/api/admin/oripas/:id/status', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const { status } = await c.req.json()
+  if (!['published', 'hidden', 'finished'].includes(status)) return c.json({ error: 'invalid' }, 400)
+  const o = await c.env.DB.prepare('SELECT status FROM oripas WHERE id=?').bind(id).first<any>()
+  if (!o || o.status === 'draft') return c.json({ error: '未確定のオリパは公開できません' }, 400)
+  await c.env.DB.prepare('UPDATE oripas SET status=? WHERE id=?').bind(status, id).run()
+  return c.json({ ok: true })
+})
+
+// admin: number assignment inspection (paginated)
+app.get('/api/admin/oripas/:id/numbers', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const o = await c.env.DB.prepare('SELECT * FROM oripas WHERE id=?').bind(id).first<any>()
+  if (!o) return c.json({ error: 'not found' }, 404)
+  if (o.status === 'draft') return c.json({ error: '未確定です' }, 400)
+  const offset = Math.max(0, Number(c.req.query('offset')) || 0)
+  const limit = Math.min(2000, Number(c.req.query('limit')) || 1000)
+  const from = offset + 1
+  const to = Math.min(o.total_tickets, offset + limit)
+  if (from > o.total_tickets) return c.json({ numbers: [], total: o.total_tickets })
+  const chunkNos = new Set<number>()
+  for (let n = from; n <= to; n += CHUNK) chunkNos.add(Math.floor((n - 1) / CHUNK))
+  chunkNos.add(Math.floor((to - 1) / CHUNK))
+  const map = await loadChunkMap(c.env.DB, id, [...chunkNos])
+  const drawnRs = await c.env.DB.prepare('SELECT number FROM drawn_numbers WHERE oripa_id=? AND number BETWEEN ? AND ?').bind(id, from, to).all<{ number: number }>()
+  const drawnSet = new Set(drawnRs.results.map(r => r.number))
+  const numbers = []
+  for (let n = from; n <= to; n++) numbers.push({ n, p: prizeIdxOf(map, n), d: drawnSet.has(n) ? 1 : 0 })
+  return c.json({ numbers, total: o.total_tickets })
+})
+
+// ---------- front APIs ----------
+app.get('/api/oripas', async (c) => {
+  const rs = await c.env.DB.prepare(`
+    SELECT o.id, o.name, o.thumbnail, o.price_per_ticket, o.total_tickets,
+      (SELECT COUNT(*) FROM drawn_numbers d WHERE d.oripa_id=o.id) AS drawn_count
+    FROM oripas o WHERE o.status='published' ORDER BY o.id DESC`).all()
+  return c.json({ oripas: rs.results })
+})
+
+app.get('/api/oripas/:id', async (c) => {
+  const id = Number(c.req.param('id'))
+  const o = await c.env.DB.prepare("SELECT * FROM oripas WHERE id=? AND status IN ('published','hidden','finished')").bind(id).first<any>()
+  if (!o) return c.json({ error: 'not found' }, 404)
+  const prizes = (await c.env.DB.prepare('SELECT idx,kind,name,image,rank,quantity,drawn FROM oripa_prizes WHERE oripa_id=? ORDER BY rank DESC, idx').bind(id).all()).results
+  const drawn = await c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM drawn_numbers WHERE oripa_id=?').bind(id).first<any>()
+  return c.json({ oripa: o, prizes, drawn_count: drawn?.cnt ?? 0 })
+})
+
+// drawn numbers within range (for selection grid)
+app.get('/api/oripas/:id/range', async (c) => {
+  const id = Number(c.req.param('id'))
+  const from = Math.max(1, Number(c.req.query('from')) || 1)
+  const to = Math.min(MAX_TOTAL, Number(c.req.query('to')) || from + 999)
+  const rs = await c.env.DB.prepare('SELECT number FROM drawn_numbers WHERE oripa_id=? AND number BETWEEN ? AND ?').bind(id, from, to).all<{ number: number }>()
+  return c.json({ drawn: rs.results.map(r => r.number) })
+})
+
+// random pick of remaining numbers
+app.post('/api/oripas/:id/random', async (c) => {
+  const id = Number(c.req.param('id'))
+  const { count, exclude } = await c.req.json()
+  const need = Math.min(MAX_DRAW_PER_SESSION, Math.max(1, Number(count) || 1))
+  const o = await c.env.DB.prepare('SELECT total_tickets FROM oripas WHERE id=?').bind(id).first<any>()
+  if (!o) return c.json({ error: 'not found' }, 404)
+  const total = o.total_tickets
+  const excludeSet = new Set<number>((exclude || []).map(Number))
+  const rand = makeRand()
+  const picked = new Set<number>()
+  // phase 1: random sampling
+  for (let iter = 0; iter < 12 && picked.size < need; iter++) {
+    const cand: number[] = []
+    const candSet = new Set<number>()
+    const want = (need - picked.size) * 3 + 10
+    let guard = 0
+    while (cand.length < want && guard++ < want * 20) {
+      const n = rand(total) + 1
+      if (!candSet.has(n) && !picked.has(n) && !excludeSet.has(n)) { candSet.add(n); cand.push(n) }
+    }
+    if (cand.length === 0) break
+    const drawnSet = await findDrawn(c.env.DB, id, cand)
+    for (const n of cand) {
+      if (!drawnSet.has(n)) picked.add(n)
+      if (picked.size >= need) break
+    }
+  }
+  // phase 2: range scan fallback (when almost sold out)
+  if (picked.size < need) {
+    const rangeCount = Math.ceil(total / 5000)
+    const order = Array.from({ length: rangeCount }, (_, i) => i)
+    for (let i = order.length - 1; i > 0; i--) { const j = rand(i + 1); const t = order[i]; order[i] = order[j]; order[j] = t }
+    for (const r of order) {
+      if (picked.size >= need) break
+      const from = r * 5000 + 1
+      const to = Math.min(total, (r + 1) * 5000)
+      const rs = await c.env.DB.prepare('SELECT number FROM drawn_numbers WHERE oripa_id=? AND number BETWEEN ? AND ?').bind(id, from, to).all<{ number: number }>()
+      const drawnSet = new Set(rs.results.map(x => x.number))
+      const remain: number[] = []
+      for (let n = from; n <= to; n++) if (!drawnSet.has(n) && !picked.has(n) && !excludeSet.has(n)) remain.push(n)
+      for (let i = remain.length - 1; i > 0; i--) { const j = rand(i + 1); const t = remain[i]; remain[i] = remain[j]; remain[j] = t }
+      for (const n of remain) { picked.add(n); if (picked.size >= need) break }
+    }
+  }
+  return c.json({ numbers: [...picked] })
+})
+
+// the draw
+app.post('/api/oripas/:id/draw', async (c) => {
+  const id = Number(c.req.param('id'))
+  const { password, numbers } = await c.req.json()
+  if (String(password ?? '') !== (await getSetting(c.env.DB, 'draw_password'))) return c.json({ error: 'パスワードが違います' }, 401)
+  if (!Array.isArray(numbers) || numbers.length === 0) return c.json({ error: '番号が選択されていません' }, 400)
+  if (numbers.length > MAX_DRAW_PER_SESSION) return c.json({ error: `1回の抽選は最大${MAX_DRAW_PER_SESSION}口までです` }, 400)
+  const nums: number[] = numbers.map(Number)
+  if (new Set(nums).size !== nums.length) return c.json({ error: '番号が重複しています' }, 400)
+  const o = await c.env.DB.prepare("SELECT * FROM oripas WHERE id=? AND status IN ('published','hidden')").bind(id).first<any>()
+  if (!o) return c.json({ error: 'オリパが見つかりません' }, 404)
+  for (const n of nums) if (!Number.isInteger(n) || n < 1 || n > o.total_tickets) return c.json({ error: `無効な番号: ${n}` }, 400)
+  const already = await findDrawn(c.env.DB, id, nums)
+  if (already.size > 0) return c.json({ error: `番号 ${[...already].slice(0, 10).join(',')} はすでに引かれています。選び直してください。`, conflict: [...already] }, 409)
+
+  // resolve prizes
+  const chunkNos = [...new Set(nums.map(n => Math.floor((n - 1) / CHUNK)))]
+  const map = await loadChunkMap(c.env.DB, id, chunkNos)
+  const prizes = (await c.env.DB.prepare('SELECT * FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(id).all<any>()).results
+  const byIdx = new Map<number, any>(prizes.map((p: any) => [p.idx, p]))
+  const results = nums.map(n => {
+    const p = byIdx.get(prizeIdxOf(map, n))
+    return { number: n, prizeIdx: p?.idx ?? -1, kind: p?.kind ?? 'lose', name: p?.name ?? '?', image: p?.image ?? null, rank: p?.rank ?? 0 }
+  })
+  const bestRank = results.reduce((m, r) => Math.max(m, r.kind === 'win' ? r.rank : 0), 0)
+
+  // record session
+  const resultsLite = results.map(r => ({ number: r.number, prizeIdx: r.prizeIdx, kind: r.kind, name: r.name, rank: r.rank }))
+  const sr = await c.env.DB.prepare('INSERT INTO draw_sessions (oripa_id,oripa_name,ticket_count,numbers,results,best_rank) VALUES (?,?,?,?,?,?)')
+    .bind(id, o.name, nums.length, JSON.stringify(nums), JSON.stringify(resultsLite), bestRank).run()
+  const sessionId = sr.meta.last_row_id as number
+
+  try {
+    // D1は1クエリあたり最大100バインドのため 30行×3=90バインドに制限
+    const stmts = []
+    for (let i = 0; i < nums.length; i += 30) {
+      const part = nums.slice(i, i + 30)
+      const values = part.map(() => '(?,?,?)').join(',')
+      const binds: number[] = []
+      part.forEach(n => binds.push(id, n, sessionId))
+      stmts.push(c.env.DB.prepare(`INSERT INTO drawn_numbers (oripa_id,number,session_id) VALUES ${values}`).bind(...binds))
+    }
+    // per-prize drawn counters
+    const cntByIdx = new Map<number, number>()
+    results.forEach(r => cntByIdx.set(r.prizeIdx, (cntByIdx.get(r.prizeIdx) || 0) + 1))
+    for (const [pidx, cnt] of cntByIdx) {
+      stmts.push(c.env.DB.prepare('UPDATE oripa_prizes SET drawn=drawn+? WHERE oripa_id=? AND idx=?').bind(cnt, id, pidx))
+    }
+    await c.env.DB.batch(stmts)
+  } catch (e: any) {
+    await c.env.DB.prepare('DELETE FROM drawn_numbers WHERE session_id=?').bind(sessionId).run()
+    await c.env.DB.prepare('DELETE FROM draw_sessions WHERE id=?').bind(sessionId).run()
+    const msg = String(e?.message ?? e)
+    if (msg.includes('UNIQUE') || msg.includes('constraint')) {
+      return c.json({ error: '他の抽選と競合しました。番号を選び直してください。' }, 409)
+    }
+    return c.json({ error: `抽選処理エラー: ${msg}` }, 500)
+  }
+
+  // mark finished if all drawn
+  const cnt = await c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM drawn_numbers WHERE oripa_id=?').bind(id).first<any>()
+  if ((cnt?.cnt ?? 0) >= o.total_tickets) {
+    await c.env.DB.prepare("UPDATE oripas SET status='finished' WHERE id=?").bind(id).run()
+  }
+
+  return c.json({ sessionId, results, bestRank, oripaName: o.name })
+})
+
+// ---------- 演出動画(FX videos) ----------
+const FX_RANKS = [0, 2, 3, 4, 5, 6]
+const FX_MAX_SIZE = 200 * 1024 * 1024 // 200MB
+const FX_PART_SIZE = 8 * 1024 * 1024  // 8MB/part(R2マルチパートは5MB以上必須)
+const FX_ALLOWED_TYPES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v']
+const safeExt = (name: string) => {
+  const m = /\.([a-z0-9]{1,5})$/i.exec(name || '')
+  return m ? m[1].toLowerCase() : 'mp4'
+}
+
+// 公開: 有効な動画一覧(フロントが演出選択に使用)
+app.get('/api/fx/videos', async (c) => {
+  const rs = await c.env.DB.prepare('SELECT id,rank,title,content_type,size,duration,poster FROM fx_videos WHERE enabled=1 ORDER BY rank, sort_order, id').all()
+  return c.json({ videos: rs.results })
+})
+
+// 公開: 動画ストリーム配信(Rangeリクエスト対応)
+app.get('/api/fx/videos/:id/stream', async (c) => {
+  const id = Number(c.req.param('id'))
+  const v = await c.env.DB.prepare('SELECT * FROM fx_videos WHERE id=?').bind(id).first<any>()
+  if (!v) return c.text('not found', 404)
+  const rangeHeader = c.req.header('range')
+  const headers: Record<string, string> = {
+    'Accept-Ranges': 'bytes',
+    'Content-Type': v.content_type || 'video/mp4',
+    'Cache-Control': 'public, max-age=31536000, immutable'
+  }
+  if (rangeHeader) {
+    const m = /bytes=(\d*)-(\d*)/.exec(rangeHeader)
+    if (m) {
+      const total = Number(v.size)
+      let start = m[1] === '' ? undefined : Number(m[1])
+      let end = m[2] === '' ? undefined : Number(m[2])
+      let range: R2Range
+      if (start === undefined && end !== undefined) { range = { suffix: end } ; start = Math.max(0, total - end); end = total - 1 }
+      else if (start !== undefined) {
+        if (end === undefined || end >= total) end = total - 1
+        if (start >= total) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
+        range = { offset: start, length: end - start + 1 }
+      } else { range = { offset: 0 } ; start = 0; end = total - 1 }
+      const obj = await c.env.R2.get(v.r2_key, { range })
+      if (!obj) return c.text('not found', 404)
+      headers['Content-Range'] = `bytes ${start}-${end}/${total}`
+      headers['Content-Length'] = String((end as number) - (start as number) + 1)
+      return new Response(obj.body, { status: 206, headers })
+    }
+  }
+  const obj = await c.env.R2.get(v.r2_key)
+  if (!obj) return c.text('not found', 404)
+  headers['Content-Length'] = String(obj.size)
+  return new Response(obj.body, { status: 200, headers })
+})
+
+// 管理: 全動画一覧(無効含む)
+app.get('/api/admin/fx/videos', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const rs = await c.env.DB.prepare('SELECT * FROM fx_videos ORDER BY rank, sort_order, id').all()
+  return c.json({ videos: rs.results })
+})
+
+// 管理: マルチパートアップロード開始
+app.post('/api/admin/fx/upload/init', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const { rank, filename, content_type, size } = await c.req.json()
+  const r = Number(rank)
+  if (!FX_RANKS.includes(r)) return c.json({ error: '無効な演出ランクです' }, 400)
+  const sz = Number(size) || 0
+  if (sz <= 0 || sz > FX_MAX_SIZE) return c.json({ error: `動画サイズは1本あたり最大${FX_MAX_SIZE / 1024 / 1024}MBまでです` }, 400)
+  const ct = String(content_type || 'video/mp4').toLowerCase()
+  if (!FX_ALLOWED_TYPES.includes(ct) && !ct.startsWith('video/')) return c.json({ error: '動画ファイル(MP4/WebM)を選択してください' }, 400)
+  const key = `fx/rank${r}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${safeExt(String(filename))}`
+  const mp = await c.env.R2.createMultipartUpload(key, { httpMetadata: { contentType: ct } })
+  return c.json({ key, uploadId: mp.uploadId, partSize: FX_PART_SIZE })
+})
+
+// 管理: パートアップロード(body=バイナリ)
+app.put('/api/admin/fx/upload/part', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const key = c.req.query('key') || ''
+  const uploadId = c.req.query('uploadId') || ''
+  const partNumber = Number(c.req.query('partNumber'))
+  if (!key.startsWith('fx/') || !uploadId || !partNumber) return c.json({ error: 'invalid' }, 400)
+  const mp = c.env.R2.resumeMultipartUpload(key, uploadId)
+  const body = await c.req.arrayBuffer()
+  const part = await mp.uploadPart(partNumber, body)
+  return c.json({ partNumber: part.partNumber, etag: part.etag })
+})
+
+// 管理: マルチパート完了 → DB登録
+app.post('/api/admin/fx/upload/complete', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const { key, uploadId, parts, rank, title, content_type, size, duration, poster } = await c.req.json()
+  if (!String(key || '').startsWith('fx/') || !uploadId || !Array.isArray(parts) || parts.length === 0) return c.json({ error: 'invalid' }, 400)
+  const r = Number(rank)
+  if (!FX_RANKS.includes(r)) return c.json({ error: '無効な演出ランクです' }, 400)
+  const mp = c.env.R2.resumeMultipartUpload(key, uploadId)
+  try {
+    await mp.complete(parts.map((p: any) => ({ partNumber: Number(p.partNumber), etag: String(p.etag) })))
+  } catch (e: any) {
+    return c.json({ error: `アップロード完了に失敗しました: ${String(e?.message ?? e)}` }, 500)
+  }
+  const maxOrder = await c.env.DB.prepare('SELECT COALESCE(MAX(sort_order),0) AS m FROM fx_videos WHERE rank=?').bind(r).first<any>()
+  const res = await c.env.DB.prepare('INSERT INTO fx_videos (rank,title,r2_key,content_type,size,duration,poster,enabled,sort_order) VALUES (?,?,?,?,?,?,?,1,?)')
+    .bind(r, String(title || 'untitled').slice(0, 100), key, String(content_type || 'video/mp4'), Number(size) || 0, duration != null ? Number(duration) : null, poster || null, (maxOrder?.m ?? 0) + 1).run()
+  return c.json({ id: res.meta.last_row_id })
+})
+
+// 管理: マルチパート中止
+app.post('/api/admin/fx/upload/abort', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const { key, uploadId } = await c.req.json()
+  if (String(key || '').startsWith('fx/') && uploadId) {
+    try { await c.env.R2.resumeMultipartUpload(key, uploadId).abort() } catch { }
+  }
+  return c.json({ ok: true })
+})
+
+// 管理: 更新(タイトル/有効・無効/ランク移動/ポスター)
+app.put('/api/admin/fx/videos/:id', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const { title, enabled, rank, poster } = await c.req.json()
+  if (rank !== undefined && !FX_RANKS.includes(Number(rank))) return c.json({ error: '無効な演出ランクです' }, 400)
+  await c.env.DB.prepare('UPDATE fx_videos SET title=COALESCE(?,title), enabled=COALESCE(?,enabled), rank=COALESCE(?,rank), poster=COALESCE(?,poster) WHERE id=?')
+    .bind(title ?? null, enabled === undefined ? null : (enabled ? 1 : 0), rank === undefined ? null : Number(rank), poster ?? null, id).run()
+  return c.json({ ok: true })
+})
+
+// 管理: 削除(R2実体も削除)
+app.delete('/api/admin/fx/videos/:id', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const v = await c.env.DB.prepare('SELECT r2_key FROM fx_videos WHERE id=?').bind(id).first<any>()
+  if (!v) return c.json({ error: 'not found' }, 404)
+  try { await c.env.R2.delete(v.r2_key) } catch { }
+  await c.env.DB.prepare('DELETE FROM fx_videos WHERE id=?').bind(id).run()
+  return c.json({ ok: true })
+})
+
+// ---------- sessions / history ----------
+app.get('/api/sessions', async (c) => {
+  const oripaId = c.req.query('oripa_id')
+  const offset = Math.max(0, Number(c.req.query('offset')) || 0)
+  const limit = Math.min(100, Number(c.req.query('limit')) || 30)
+  const q = oripaId
+    ? c.env.DB.prepare('SELECT id,oripa_id,oripa_name,ticket_count,best_rank,created_at FROM draw_sessions WHERE oripa_id=? ORDER BY id DESC LIMIT ? OFFSET ?').bind(Number(oripaId), limit, offset)
+    : c.env.DB.prepare('SELECT id,oripa_id,oripa_name,ticket_count,best_rank,created_at FROM draw_sessions ORDER BY id DESC LIMIT ? OFFSET ?').bind(limit, offset)
+  const rs = await q.all()
+  return c.json({ sessions: rs.results })
+})
+
+app.get('/api/sessions/:id', async (c) => {
+  const s = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id=?').bind(Number(c.req.param('id'))).first<any>()
+  if (!s) return c.json({ error: 'not found' }, 404)
+  const results = JSON.parse(s.results)
+  // enrich images from oripa_prizes
+  const prizes = (await c.env.DB.prepare('SELECT idx,image FROM oripa_prizes WHERE oripa_id=?').bind(s.oripa_id).all<any>()).results
+  const imgByIdx = new Map<number, string | null>(prizes.map((p: any) => [p.idx, p.image]))
+  for (const r of results) r.image = imgByIdx.get(r.prizeIdx) ?? null
+  return c.json({ session: { ...s, results } })
+})
+
+export default app
