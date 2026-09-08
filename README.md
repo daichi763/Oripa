@@ -6,10 +6,9 @@
 - **v7の変更点**: 従来のポーカー演出(poker.js/45種)を廃止し、**演出を全て動画に変更**。管理画面からレア度(演出ランク)ごとに動画をアップロードできる。フロントの購入〜番号選択〜結果表示の仕組み・管理画面(オリパ管理/景品カタログ/履歴/設定)はそのまま移植。
 
 ## 公開URL
-- **サンドボックス(開発用)**: https://3000-ihspupdc3rbbwejdxh0nc-ea026bf9.sandbox.novita.ai/
-- **設定画面(管理用)**: `/admin`
+- **実施画面(お客様用・本番)**: https://07f3ee56-c30b-4700-92e5-4a4515a58b09.vip.gensparksite.com/
+- **設定画面(管理用・本番)**: https://07f3ee56-c30b-4700-92e5-4a4515a58b09.vip.gensparksite.com/admin
 - **初期パスワード**: `0418`(管理画面ログイン・抽選スタッフ確認とも/設定画面から変更可能)
-- **本番**: 未デプロイ(下記「デプロイ」参照)
 
 ## 実装済み機能
 
@@ -107,6 +106,6 @@
   npx wrangler d1 migrations apply webapp-production --local
   pm2 start ecosystem.config.cjs   # wrangler pages dev dist --d1 --r2=R2 --local
   ```
-- **本番(Genspark管理ホスティング)**: `gsk hosted deploy`(D1・R2バインディングは `wrangler.jsonc` に定義済み。初回デプロイ後 `wrangler d1 migrations apply` 相当の適用が必要)
-- **ステータス**: ✅ サンドボックスで動作確認済み(E2E: アップロード→抽選→動画再生→結果表示)
+- **本番(Genspark管理ホスティング)**: `gsk hosted deploy`(D1・R2は自動プロビジョニング、マイグレーションも自動適用済み)
+- **ステータス**: ✅ 本番稼働中(本番環境でもアップロード→R2保存→Range配信→削除を確認済み)
 - **最終更新**: 2026-09-08
