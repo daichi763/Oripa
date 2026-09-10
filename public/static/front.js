@@ -11,7 +11,8 @@
     page: 0,
     pageSize: 500,
     sortMode: 'asc',     // asc | remain
-    lastResult: null
+    lastResult: null,
+    drawing: false
   }
   const yen = n => Number(n || 0).toLocaleString('ja-JP')
   const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]))
@@ -165,7 +166,10 @@
     m.querySelectorAll('.cnt-adj').forEach(b => b.onclick = () => { SFX.tap(); cntInput.value = Math.max(1, Math.min(max, (Number(cntInput.value) || 1) + Number(b.dataset.d))); updPrice() })
     m.querySelectorAll('.cnt-set').forEach(b => b.onclick = () => { SFX.tap(); cntInput.value = b.dataset.v; updPrice() })
     m.querySelector('#modal-cancel').onclick = () => { SFX.tap(); m.remove() }
-    m.querySelector('#modal-ok').onclick = async () => {
+    m.querySelector('#modal-ok').onclick = async function () {
+      if (this.disabled) return
+      this.disabled = true
+      setTimeout(() => { this.disabled = false }, 1200)
       SFX.tap()
       const count = Math.max(1, Math.min(max, Number(cntInput.value) || 0))
       const pass = m.querySelector('#staff-pass').value
@@ -251,7 +255,10 @@
       document.getElementById('pg-prev').onclick = () => { state.page--; renderSelect() }
       document.getElementById('pg-next').onclick = () => { state.page++; renderSelect() }
     }
-    document.getElementById('random-btn').onclick = async () => {
+    document.getElementById('random-btn').onclick = async function () {
+      if (this.dataset.busy) return
+      this.dataset.busy = '1'
+      setTimeout(() => delete this.dataset.busy, 1500)
       SFX.tap()
       const need = state.ticketCount - state.selected.size
       if (need <= 0) return toast('もう選択済みです', true)
@@ -262,7 +269,10 @@
       renderSelect()
     }
     bindNumberGrid()
-    document.getElementById('start-btn').onclick = () => startDraw()
+    const startBtn = document.getElementById('start-btn')
+    // タッチ検知(pointerdown)の瞬間にロック → 連打・二重送信を防止。click は pointer 非対応環境のフォールバック
+    startBtn.addEventListener('pointerdown', e => { e.preventDefault(); startDraw() })
+    startBtn.addEventListener('click', e => { e.preventDefault(); startDraw() })
   }
 
   // ---------- 番号グリッドのタッチ操作(タップ/なぞり連続選択/自動スクロール) ----------
@@ -393,29 +403,62 @@
   }
 
   // ---------- 抽選実行 → 演出 → 結果 ----------
+  // 画面ロック(全タッチ/クリックを遮断する全画面オーバーレイ)
+  function lockScreen(text = '抽選中…') {
+    let ov = document.getElementById('screen-lock')
+    if (!ov) {
+      ov = document.createElement('div')
+      ov.id = 'screen-lock'
+      ov.className = 'screen-lock'
+      const stop = e => { e.stopPropagation(); e.preventDefault() }
+      ;['pointerdown', 'pointerup', 'pointermove', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel'].forEach(t => ov.addEventListener(t, stop, { passive: false, capture: true }))
+      document.body.appendChild(ov)
+    }
+    ov.innerHTML = `<div class="text-center text-white"><i class="fas fa-circle-notch fa-spin text-5xl mb-4"></i><div class="text-2xl font-black">${esc(text)}</div></div>`
+    return ov
+  }
+  function unlockScreen() { const ov = document.getElementById('screen-lock'); if (ov) ov.remove() }
+
   async function startDraw() {
+    // 同期ガード: 2回目以降のタッチは即無視(API送信前に立てる)
+    if (state.drawing) return
+    if (state.selected.size !== state.ticketCount) return
+    state.drawing = true
+    // 抽選スタートボタンを即時無効化 + 全画面ロック
+    const sb = document.getElementById('start-btn')
+    if (sb) { sb.disabled = true; sb.classList.remove('ready-pulse'); sb.classList.add('opacity-60', 'pointer-events-none'); sb.innerHTML = '<i class="fas fa-circle-notch fa-spin mr-2"></i>抽選中…' }
+    lockScreen('抽選中…')
     SFX.unlock()
     const o = state.current.oripa
+    const numbers = [...state.selected]
     let res
     try {
-      const { data } = await axios.post(`/api/oripas/${o.id}/draw`, { password: state.drawPass, numbers: [...state.selected] })
+      const { data } = await axios.post(`/api/oripas/${o.id}/draw`, { password: state.drawPass, numbers }, { timeout: 30000 })
       res = data
     } catch (e) {
-      const msg = e.response?.data?.error || '抽選に失敗しました'
+      unlockScreen()
+      state.drawing = false
+      const msg = e.response?.data?.error || (e.code === 'ECONNABORTED' ? '通信がタイムアウトしました。もう一度お試しください' : '抽選に失敗しました')
       toast(msg, true)
       if (e.response?.status === 409) {
         (e.response.data.conflict || []).forEach(n => state.selected.delete(n))
-        renderSelect()
       }
+      renderSelect()
       return
     }
     state.lastResult = res
     state.view = 'fx'
-    // 抽選中の背景(動画オーバーレイの下に敷く)
+    // 抽選中の背景(動画オーバーレイの下に敷く)。番号選択画面はここで破棄されるため、以後スタートボタンは存在しない
     app.innerHTML = `<div class="w-full h-full flex items-center justify-center bg-black text-white">
       <div class="text-center"><i class="fas fa-circle-notch fa-spin text-5xl mb-4"></i><div class="text-2xl font-black">抽選中…</div></div></div>`
+    // 演出動画オーバーレイ(z-index 95)はロック(z-index 94)より前面 → 動画上のタップ/スキップは有効
     // セッション内の最高ランクに応じた演出動画を1本再生(演出動画未登録ならスキップ)
-    await VideoFX.play({ bestRank: res.bestRank })
+    try {
+      await VideoFX.play({ bestRank: res.bestRank })
+    } finally {
+      unlockScreen()
+      state.drawing = false
+    }
     renderResult(res)
   }
 
