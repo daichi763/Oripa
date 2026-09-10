@@ -400,3 +400,11 @@ body.front-body input, body.front-body textarea { -webkit-user-select: text; use
 
 /* ===== 画面ロック(抽選中の二重操作防止)===== */
 .screen-lock { position: fixed; inset: 0; z-index: 94; background: rgba(0,0,0,.72); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; touch-action: none; -webkit-user-select: none; user-select: none; cursor: wait; animation: vfxIn .15s ease-out both; }
+
+/* ===== 景品行のドラッグ並び替え ===== */
+.prize-row { transition: box-shadow .12s, opacity .12s, transform .12s; position: relative; }
+.prize-row.dragging { opacity: .5; box-shadow: 0 8px 24px rgba(15,23,42,.18); }
+.prize-row.drop-before::before, .prize-row.drop-after::after { content: ''; position: absolute; left: 0; right: 0; height: 4px; border-radius: 2px; background: #6366f1; box-shadow: 0 0 8px #6366f1; }
+.prize-row.drop-before::before { top: -5px; }
+.prize-row.drop-after::after { bottom: -5px; }
+.drag-handle { touch-action: none; }

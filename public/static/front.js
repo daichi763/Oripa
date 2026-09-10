@@ -94,7 +94,7 @@
     state.view = 'detail'
     const { oripa: o, prizes, drawn_count } = state.current
     const remain = o.total_tickets - drawn_count
-    const wins = prizes.filter(p => p.kind === 'win')
+    const wins = prizes.filter(p => Number(p.rank) >= 2)
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full relative overflow-hidden bg-white">
@@ -111,7 +111,7 @@
             <div class="flex gap-2 mt-4 flex-wrap max-w-2xl">
               ${wins.slice(0, 8).map(p => {
                 const cc = dispC(p.rank)
-                return `<span class="px-3 py-1.5 rounded-lg text-sm font-bold border-2 bg-white/90 shadow-sm" style="border-color:${cc};color:${cc}">${esc(p.name)} 残${p.quantity - p.drawn}</span>`
+                return `<span class="px-3 py-1.5 rounded-lg text-sm font-bold border-2 bg-white/90 shadow-sm" style="border-color:${cc};color:${cc}">${esc(p.name)}${p.points ? `<span class="text-xs opacity-70 ml-1">${Number(p.points).toLocaleString('ja-JP')}pt</span>` : ''} 残${p.quantity - p.drawn}</span>`
               }).join('')}
             </div>
           </div>

@@ -8,8 +8,34 @@
   const state = { oripas: [], catalog: [], current: null, prizes: [], view: 'list' }
   const yen = n => Number(n || 0).toLocaleString('ja-JP')
   const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]))
-  // あたりの演出ランクは青〜虹(白=ハズレ専用)
-  const RANKS = { 2: ['青', '#3b82f6'], 3: ['緑', '#10b981'], 4: ['赤', '#ef4444'], 5: ['金', '#f59e0b'], 6: ['虹', '#a855f7'] }
+  // 演出ランク: 0=白(ハズレ演出) 2=青 3=緑 4=赤 5=金 6=虹。あたり/ハズレの区別はランクで表現(0=ハズレ)
+  const RANKS = { 0: ['白(ハズレ)', '#94a3b8'], 2: ['青', '#3b82f6'], 3: ['緑', '#10b981'], 4: ['赤', '#ef4444'], 5: ['金', '#f59e0b'], 6: ['虹', '#a855f7'] }
+  const RANK_ORDER = [6, 5, 4, 3, 2, 0]
+  const rankOf = r => { const n = Number(r) || 0; return n <= 1 ? 0 : Math.min(6, n) }
+  const rankLabel = r => RANKS[rankOf(r)]?.[0] || '白(ハズレ)'
+  const rankColor = r => RANKS[rankOf(r)]?.[1] || '#94a3b8'
+  const isWinRank = r => rankOf(r) >= 2
+  const pt = n => Number(n || 0).toLocaleString('ja-JP')
+  const pct = (a, b) => b > 0 ? (a / b * 100) : 0
+  const rankSelect = (cls, value, extra = '') => `<select class="${cls}" ${extra}>${RANK_ORDER.map(r => `<option value="${r}" ${rankOf(value) === r ? 'selected' : ''}>演出:${RANKS[r][0]}</option>`).join('')}</select>`
+  // 検索・並び替えの共通ユーティリティ
+  const norm = s => String(s ?? '').toLowerCase().normalize('NFKC')
+  const SORTS = {
+    new: ['登録が新しい順', (a, b) => (b.id || 0) - (a.id || 0)],
+    old: ['登録が古い順', (a, b) => (a.id || 0) - (b.id || 0)],
+    name: ['名前順', (a, b) => String(a.name).localeCompare(String(b.name), 'ja')],
+    rank_desc: ['演出ランク 高→低', (a, b) => rankOf(b.default_rank ?? b.rank) - rankOf(a.default_rank ?? a.rank) || (b.points || 0) - (a.points || 0)],
+    rank_asc: ['演出ランク 低→高', (a, b) => rankOf(a.default_rank ?? a.rank) - rankOf(b.default_rank ?? b.rank) || (a.points || 0) - (b.points || 0)],
+    pt_desc: ['ポイント 高→低', (a, b) => (b.points || 0) - (a.points || 0)],
+    pt_asc: ['ポイント 低→高', (a, b) => (a.points || 0) - (b.points || 0)]
+  }
+  const sortSelect = (id, cur) => `<select id="${id}" class="px-3 py-2 rounded-lg border font-bold text-sm">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`
+  const filterItems = (items, q, sortKey, rankFilter = 'all') => {
+    const nq = norm(q).trim()
+    let out = items.filter(it => (!nq || norm(it.name).includes(nq)) && (rankFilter === 'all' || rankOf(it.default_rank ?? it.rank) === Number(rankFilter)))
+    const fn = SORTS[sortKey]?.[1]; if (fn) out = [...out].sort(fn)
+    return out
+  }
   const STATUS = { draft: ['下書き', 'bg-slate-200 text-slate-700'], published: ['公開中', 'bg-emerald-100 text-emerald-700'], hidden: ['非公開', 'bg-amber-100 text-amber-700'], finished: ['完売', 'bg-red-100 text-red-700'] }
 
   function toast(text, isErr = false) {
@@ -66,7 +92,7 @@
 
   // ---------- レイアウト ----------
   function layout(inner, active) {
-    const tabs = [['list', 'fa-boxes-stacked', 'オリパ管理'], ['catalog', 'fa-images', '景品カタログ'], ['fxlist', 'fa-film', '演出動画'], ['history', 'fa-clock-rotate-left', '抽選履歴'], ['settings', 'fa-gear', '設定']]
+    const tabs = [['list', 'fa-boxes-stacked', 'オリパ管理'], ['catalog', 'fa-images', '景品リスト'], ['fxlist', 'fa-film', '演出動画'], ['history', 'fa-clock-rotate-left', '抽選履歴'], ['settings', 'fa-gear', '設定']]
     return `
       <div class="min-h-screen bg-slate-100">
         <header class="bg-slate-900 text-white sticky top-0 z-40">
@@ -151,7 +177,7 @@
       const o = state.oripas.find(x => x.id === id)
       const { data } = await api.get(`/api/admin/oripas/${id}/prizes`)
       state.current = { ...o }
-      state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: p.rank, quantity: p.quantity, drawn: p.drawn }))
+      state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: rankOf(p.rank), quantity: p.quantity, drawn: p.drawn, points: p.points || 0 }))
     } else {
       state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0 }
       state.prizes = []
@@ -163,26 +189,40 @@
     state.catalog = data.items
   }
 
-  function prizeRow(p, i, editable) {
-    const isWin = p.kind === 'win'
-    return `<div class="prize-row flex items-center gap-3 p-3 rounded-xl border ${isWin ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50'}" data-i="${i}">
-      <div class="w-16 h-16 rounded-lg bg-white border overflow-hidden shrink-0 relative">
+  function prizeRow(p, i, editable, total) {
+    const isWin = isWinRank(p.rank)
+    const c = rankColor(p.rank)
+    const subtotal = (Number(p.points) || 0) * (Number(p.quantity) || 0)
+    return `<div class="prize-row flex items-center gap-2 p-2.5 rounded-xl border bg-white ${isWin ? 'border-amber-200' : 'border-slate-200'}" data-i="${i}" draggable="${editable ? 'true' : 'false'}" style="border-left:5px solid ${c}">
+      ${editable ? `<div class="drag-handle shrink-0 w-7 h-14 flex flex-col items-center justify-center text-slate-300 hover:text-slate-500 cursor-grab select-none" title="ドラッグで並び替え"><i class="fas fa-grip-vertical"></i></div>
+      <div class="flex flex-col shrink-0 gap-0.5">
+        <button class="p-up w-7 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs ${i === 0 ? 'opacity-30 pointer-events-none' : ''}" title="上へ"><i class="fas fa-chevron-up"></i></button>
+        <button class="p-down w-7 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs ${i === state.prizes.length - 1 ? 'opacity-30 pointer-events-none' : ''}" title="下へ"><i class="fas fa-chevron-down"></i></button>
+      </div>` : `<span class="shrink-0 w-7 text-center text-xs text-slate-400 font-bold">${i + 1}</span>`}
+      <div class="w-14 h-14 rounded-lg bg-slate-100 border overflow-hidden shrink-0 relative">
         ${p.image ? `<img src="${p.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`}
         ${editable ? `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex items-end justify-center"><input type="file" accept="image/*" class="p-img hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center">画像</span></label>` : ''}
       </div>
-      <span class="px-2 py-1 rounded text-xs font-black shrink-0 ${isWin ? 'bg-amber-500 text-white' : 'bg-slate-400 text-white'}">${isWin ? 'あたり' : 'ハズレ'}</span>
-      <input type="text" class="p-name flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 font-bold" value="${esc(p.name)}" placeholder="景品名" ${editable ? '' : 'disabled'}>
-      ${isWin ? `<select class="p-rank px-2 py-2 rounded-lg border border-slate-300 font-bold shrink-0" ${editable ? '' : 'disabled'}>
-        ${Object.entries(RANKS).map(([r, [l]]) => `<option value="${r}" ${Math.max(2, Number(p.rank) || 2) === Number(r) ? 'selected' : ''}>演出:${l}</option>`).join('')}
-      </select>` : '<span class="text-xs text-slate-400 shrink-0 px-2">演出:白(役なし)</span>'}
-      <div class="flex items-center gap-1 shrink-0">
-        <input type="number" min="0" class="p-qty w-24 px-2 py-2 rounded-lg border border-slate-300 text-right font-bold" value="${p.quantity}" ${editable ? '' : 'disabled'}>
-        <span class="text-sm text-slate-500">口</span>
+      <input type="text" class="p-name flex-1 min-w-[160px] px-3 py-2 rounded-lg border border-slate-300 font-bold" value="${esc(p.name)}" placeholder="景品名" ${editable ? '' : 'disabled'}>
+      ${rankSelect('p-rank px-2 py-2 rounded-lg border border-slate-300 font-bold shrink-0 text-sm', p.rank, editable ? `style="color:${c}"` : `disabled style="color:${c}"`)}
+      <label class="flex items-center gap-1 shrink-0" title="ポイント(1pt=1円換算)">
+        <input type="number" min="0" class="p-pts w-[88px] px-2 py-2 rounded-lg border border-slate-300 text-right font-bold" value="${p.points || 0}" ${editable ? '' : 'disabled'}>
+        <span class="text-xs text-slate-500">pt</span>
+      </label>
+      <label class="flex items-center gap-1 shrink-0">
+        <input type="number" min="0" class="p-qty w-20 px-2 py-2 rounded-lg border border-slate-300 text-right font-bold" value="${p.quantity}" ${editable ? '' : 'disabled'}>
+        <span class="text-xs text-slate-500">口</span>
+      </label>
+      <div class="shrink-0 w-28 text-right leading-tight">
+        <div class="text-xs text-slate-400">小計</div>
+        <div class="p-sub text-sm font-black text-slate-700">${pt(subtotal)}pt</div>
+        <div class="p-rate text-[10px] text-slate-400">${total ? pct(Number(p.quantity) || 0, total).toFixed(2) + '%' : ''}</div>
       </div>
-      ${!editable && p.drawn !== undefined ? `<span class="text-xs font-bold shrink-0 ${p.quantity - p.drawn === 0 ? 'text-red-500' : 'text-emerald-600'}">残${p.quantity - p.drawn}</span>` : ''}
+      ${!editable && p.drawn !== undefined ? `<span class="text-xs font-bold shrink-0 w-12 text-right ${p.quantity - p.drawn === 0 ? 'text-red-500' : 'text-emerald-600'}">残${p.quantity - p.drawn}</span>` : ''}
       ${editable ? `<div class="flex gap-1 shrink-0">
-        <button class="p-save px-2 py-2 rounded-lg bg-indigo-100 text-indigo-600 text-xs font-bold" title="カタログに保存"><i class="fas fa-bookmark"></i></button>
-        <button class="p-del px-2 py-2 rounded-lg bg-red-100 text-red-600 text-xs font-bold"><i class="fas fa-trash"></i></button>
+        <button class="p-save px-2 py-2 rounded-lg bg-indigo-100 text-indigo-600 text-xs font-bold" title="景品リストに保存"><i class="fas fa-bookmark"></i></button>
+        <button class="p-dup px-2 py-2 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold" title="複製"><i class="fas fa-clone"></i></button>
+        <button class="p-del px-2 py-2 rounded-lg bg-red-100 text-red-600 text-xs font-bold" title="削除"><i class="fas fa-trash"></i></button>
       </div>` : ''}
     </div>`
   }
@@ -217,17 +257,31 @@
         </section>
         <!-- 景品構成 -->
         <section class="bg-white rounded-2xl shadow p-6 lg:col-span-2">
-          <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
-            <h2 class="font-black text-lg"><i class="fas fa-gift mr-2 text-amber-500"></i>景品構成</h2>
+          <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+            <h2 class="font-black text-lg"><i class="fas fa-gift mr-2 text-amber-500"></i>景品構成 <span class="text-xs text-slate-400 font-bold ml-1">${state.prizes.length}種</span></h2>
             <div id="qty-check" class="text-sm font-black"></div>
           </div>
-          ${editable ? `<div class="flex gap-2 mb-4 flex-wrap">
-            <button id="add-win" class="px-4 py-2 rounded-lg bg-amber-500 text-white font-bold text-sm"><i class="fas fa-plus mr-1"></i>あたり追加</button>
-            <button id="add-lose" class="px-4 py-2 rounded-lg bg-slate-500 text-white font-bold text-sm"><i class="fas fa-plus mr-1"></i>ハズレ追加</button>
-            <button id="add-from-catalog" class="px-4 py-2 rounded-lg bg-indigo-600 text-white font-bold text-sm"><i class="fas fa-book-open mr-1"></i>カタログから追加</button>
+          <!-- 還元率 -->
+          <div id="payout-box" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4"></div>
+          ${editable ? `<div class="flex gap-2 mb-3 flex-wrap items-center">
+            <button id="add-prize" class="px-4 py-2 rounded-lg bg-amber-500 text-white font-bold text-sm"><i class="fas fa-plus mr-1"></i>景品を追加</button>
+            <button id="add-from-catalog" class="px-4 py-2 rounded-lg bg-indigo-600 text-white font-bold text-sm"><i class="fas fa-book-open mr-1"></i>景品リストから追加</button>
+            <span class="text-slate-300">|</span>
+            <span class="text-xs text-slate-500 font-bold">並び替え:</span>
+            <select id="prize-sort" class="px-2 py-1.5 rounded-lg border font-bold text-xs">
+              <option value="">選択…</option>
+              <option value="rank_desc">演出ランク 高→低</option><option value="rank_asc">演出ランク 低→高</option>
+              <option value="pt_desc">ポイント 高→低</option><option value="pt_asc">ポイント 低→高</option>
+              <option value="qty_desc">口数 多→少</option><option value="qty_asc">口数 少→多</option>
+              <option value="name">名前順</option>
+            </select>
+            <span class="text-xs text-slate-400 ml-auto"><i class="fas fa-grip-vertical mr-1"></i>左端をドラッグ、または▲▼で自由に並び替え(この順序が実施画面の表示順になります)</span>
           </div>` : ''}
-          <div id="prize-list" class="space-y-2 max-h-[52vh] overflow-y-auto nice-scroll pr-1">
-            ${state.prizes.length === 0 ? '<p class="text-slate-400 text-sm">景品を追加してください(あたり・ハズレの種類数は自由)</p>' : state.prizes.map((p, i) => prizeRow(p, i, editable)).join('')}
+          <div class="flex items-center gap-2 px-2.5 text-[10px] text-slate-400 font-bold">
+            <span class="w-7 shrink-0"></span>${editable ? '<span class="w-7 shrink-0"></span>' : ''}<span class="w-14 shrink-0">画像</span><span class="flex-1 min-w-[120px]">景品名</span><span class="shrink-0 w-[118px]">演出</span><span class="shrink-0 w-[112px]">ポイント</span><span class="shrink-0 w-[96px]">口数</span><span class="shrink-0 w-28 text-right">小計/出現率</span>
+          </div>
+          <div id="prize-list" class="space-y-2 max-h-[48vh] overflow-y-auto nice-scroll pr-1 mt-1">
+            ${state.prizes.length === 0 ? '<p class="text-slate-400 text-sm p-2">景品を追加してください(種類数は自由。演出「白」=ハズレ扱い)</p>' : state.prizes.map((p, i) => prizeRow(p, i, editable, o.total_tickets)).join('')}
           </div>
           ${editable && o.id ? `<button id="save-prizes" class="w-full mt-4 py-3 rounded-xl bg-amber-500 text-white font-black"><i class="fas fa-floppy-disk mr-2"></i>景品構成を保存</button>` : ''}
         </section>
@@ -237,13 +291,32 @@
 
     const updateQtyCheck = () => {
       const total = Number(document.getElementById('o-total').value) || 0
+      const price = Number(document.getElementById('o-price').value) || 0
       const sum = sumQty()
       const el = document.getElementById('qty-check')
       el.innerHTML = `合計 <span class="${sum === total ? 'text-emerald-600' : 'text-red-500'}">${yen(sum)}</span> / 総口数 ${yen(total)} 口 ${sum === total ? '✔' : '(一致が必要)'}`
       el.className = `text-sm font-black ${sum === total ? 'text-emerald-600' : 'text-red-500'}`
+      // 還元金額・還元率(1pt = 1円換算)
+      const sales = price * total
+      const payout = state.prizes.reduce((a, p) => a + (Number(p.points) || 0) * (Number(p.quantity) || 0), 0)
+      const rate = pct(payout, sales)
+      const winQty = state.prizes.filter(p => isWinRank(p.rank)).reduce((a, p) => a + (Number(p.quantity) || 0), 0)
+      const rateColor = rate > 100 ? 'text-red-600' : rate >= 80 ? 'text-amber-600' : 'text-emerald-600'
+      document.getElementById('payout-box').innerHTML = `
+        <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">売上想定(金額×口数)</div><div class="text-lg font-black">¥${yen(sales)}</div></div>
+        <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">還元金額(Σ pt×口数)</div><div class="text-lg font-black">${pt(payout)}<span class="text-xs text-slate-400 ml-1">pt</span></div></div>
+        <div class="rounded-xl border p-3 ${rate > 100 ? 'bg-red-50 border-red-300' : 'bg-slate-50'}"><div class="text-[11px] text-slate-500 font-bold">還元率</div><div class="text-lg font-black ${rateColor}">${sales ? rate.toFixed(1) : '－'}<span class="text-xs ml-0.5">%</span></div>${rate > 100 ? '<div class="text-[10px] text-red-600 font-bold">売上を超えています</div>' : ''}</div>
+        <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">あたり率(演出青以上)</div><div class="text-lg font-black">${total ? pct(winQty, total).toFixed(2) : '－'}<span class="text-xs ml-0.5">%</span><span class="text-xs text-slate-400 ml-1">${yen(winQty)}口</span></div></div>`
+      // 各行の小計・出現率
+      app.querySelectorAll('.prize-row').forEach(row => {
+        const p = state.prizes[Number(row.dataset.i)]; if (!p) return
+        const sub = row.querySelector('.p-sub'); if (sub) sub.textContent = `${pt((Number(p.points) || 0) * (Number(p.quantity) || 0))}pt`
+        const rt = row.querySelector('.p-rate'); if (rt) rt.textContent = total ? `${pct(Number(p.quantity) || 0, total).toFixed(2)}%` : ''
+      })
     }
     updateQtyCheck()
     document.getElementById('o-total').oninput = updateQtyCheck
+    document.getElementById('o-price').oninput = updateQtyCheck
 
     // サムネアップロード
     document.getElementById('o-thumb').onchange = async e => {
@@ -281,14 +354,21 @@
     }
 
     // 景品行のバインド
+    const move = (from, to) => {
+      if (to < 0 || to >= state.prizes.length || from === to) return
+      const [it] = state.prizes.splice(from, 1)
+      state.prizes.splice(to, 0, it)
+      renderEditor()
+    }
     const syncRows = () => {
       app.querySelectorAll('.prize-row').forEach(row => {
         const i = Number(row.dataset.i)
         const p = state.prizes[i]
         row.querySelector('.p-name').oninput = e => p.name = e.target.value
         row.querySelector('.p-qty').oninput = e => { p.quantity = Number(e.target.value) || 0; updateQtyCheck() }
+        row.querySelector('.p-pts').oninput = e => { p.points = Math.max(0, Number(e.target.value) || 0); updateQtyCheck() }
         const rk = row.querySelector('.p-rank')
-        if (rk) rk.onchange = e => p.rank = Number(e.target.value)
+        if (rk) rk.onchange = e => { p.rank = rankOf(e.target.value); p.kind = isWinRank(p.rank) ? 'win' : 'lose'; renderEditor() }
         const img = row.querySelector('.p-img')
         if (img) img.onchange = async e => {
           if (!e.target.files[0]) return
@@ -297,22 +377,76 @@
         }
         const del = row.querySelector('.p-del')
         if (del) del.onclick = () => { state.prizes.splice(i, 1); renderEditor() }
+        const dup = row.querySelector('.p-dup')
+        if (dup) dup.onclick = () => { state.prizes.splice(i + 1, 0, { ...p, drawn: undefined }); renderEditor() }
+        const up = row.querySelector('.p-up'); if (up) up.onclick = () => move(i, i - 1)
+        const dn = row.querySelector('.p-down'); if (dn) dn.onclick = () => move(i, i + 1)
         const sv = row.querySelector('.p-save')
         if (sv) sv.onclick = async () => {
           if (!p.name) return toast('景品名を入力してください', true)
           try {
-            await api.post('/api/admin/catalog', { kind: p.kind, name: p.name, image: p.image, default_rank: p.rank })
-            toast(`「${p.name}」をカタログに保存しました`)
+            await api.post('/api/admin/catalog', { name: p.name, image: p.image, default_rank: p.rank, points: p.points })
+            toast(`「${p.name}」を景品リストに保存しました`)
             ensureCatalog()
           } catch (e) { toast(errMsg(e), true) }
+        }
+        // ドラッグ&ドロップ並び替え(HTML5 DnD + タッチ対応)
+        const handle = row.querySelector('.drag-handle')
+        if (handle) {
+          row.addEventListener('dragstart', e => { row.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)) })
+          row.addEventListener('dragend', () => { row.classList.remove('dragging'); app.querySelectorAll('.prize-row').forEach(r => r.classList.remove('drop-before', 'drop-after')) })
+          row.addEventListener('dragover', e => {
+            e.preventDefault(); e.dataTransfer.dropEffect = 'move'
+            const r = row.getBoundingClientRect(); const before = e.clientY < r.top + r.height / 2
+            row.classList.toggle('drop-before', before); row.classList.toggle('drop-after', !before)
+          })
+          row.addEventListener('dragleave', () => row.classList.remove('drop-before', 'drop-after'))
+          row.addEventListener('drop', e => {
+            e.preventDefault()
+            const from = Number(e.dataTransfer.getData('text/plain'))
+            const r = row.getBoundingClientRect(); const before = e.clientY < r.top + r.height / 2
+            let to = i + (before ? 0 : 1); if (from < to) to--
+            move(from, to)
+          })
+          // 入力欄からのドラッグ開始を防ぐ(ハンドル以外では draggable を一時無効化)
+          row.querySelectorAll('input,select,button').forEach(el => { el.addEventListener('pointerdown', () => row.setAttribute('draggable', 'false')); el.addEventListener('pointerup', () => row.setAttribute('draggable', 'true')) })
+          // タッチ端末: ハンドル長押し→上下移動
+          let tp = null
+          handle.addEventListener('touchstart', e => { tp = { y: e.touches[0].clientY }; row.classList.add('dragging') }, { passive: true })
+          handle.addEventListener('touchmove', e => {
+            if (!tp) return
+            e.preventDefault()
+            const y = e.touches[0].clientY
+            const rows = [...app.querySelectorAll('.prize-row')]
+            const over = rows.find(r => { const b = r.getBoundingClientRect(); return y >= b.top && y <= b.bottom })
+            rows.forEach(r => r.classList.remove('drop-before', 'drop-after'))
+            if (over && over !== row) { const b = over.getBoundingClientRect(); over.classList.add(y < b.top + b.height / 2 ? 'drop-before' : 'drop-after') }
+            tp.overIdx = over ? Number(over.dataset.i) : null; tp.before = over ? y < over.getBoundingClientRect().top + over.getBoundingClientRect().height / 2 : false
+          }, { passive: false })
+          handle.addEventListener('touchend', () => {
+            row.classList.remove('dragging')
+            if (tp && tp.overIdx != null && tp.overIdx !== i) { let to = tp.overIdx + (tp.before ? 0 : 1); if (i < to) to--; move(i, to) }
+            else app.querySelectorAll('.prize-row').forEach(r => r.classList.remove('drop-before', 'drop-after'))
+            tp = null
+          })
         }
       })
     }
     syncRows()
 
-    document.getElementById('add-win').onclick = () => { state.prizes.push({ kind: 'win', name: '', image: null, rank: 2, quantity: 1 }); renderEditor() }
-    document.getElementById('add-lose').onclick = () => { state.prizes.push({ kind: 'lose', name: '', image: null, rank: 0, quantity: 0 }); renderEditor() }
+    document.getElementById('add-prize').onclick = () => { state.prizes.push({ kind: 'win', name: '', image: null, rank: 2, quantity: 1, points: 0 }); renderEditor(); setTimeout(() => { const rows = app.querySelectorAll('.prize-row'); rows[rows.length - 1]?.scrollIntoView({ block: 'nearest' }); rows[rows.length - 1]?.querySelector('.p-name')?.focus() }, 0) }
     document.getElementById('add-from-catalog').onclick = () => catalogPicker()
+    document.getElementById('prize-sort').onchange = e => {
+      const k = e.target.value; if (!k) return
+      const fns = {
+        rank_desc: (a, b) => rankOf(b.rank) - rankOf(a.rank) || (b.points || 0) - (a.points || 0),
+        rank_asc: (a, b) => rankOf(a.rank) - rankOf(b.rank) || (a.points || 0) - (b.points || 0),
+        pt_desc: (a, b) => (b.points || 0) - (a.points || 0), pt_asc: (a, b) => (a.points || 0) - (b.points || 0),
+        qty_desc: (a, b) => (b.quantity || 0) - (a.quantity || 0), qty_asc: (a, b) => (a.quantity || 0) - (b.quantity || 0),
+        name: (a, b) => String(a.name).localeCompare(String(b.name), 'ja')
+      }
+      state.prizes.sort(fns[k]); renderEditor()
+    }
 
     const savePrizes = async () => {
       if (!state.current.id) { toast('先に基本設定を保存してください', true); return false }
@@ -338,38 +472,68 @@
     }
   }
 
-  // カタログから選ぶモーダル
+  // 景品リストから選ぶモーダル(検索・並び替え・複数選択)
   function catalogPicker() {
     const m = document.createElement('div')
     m.className = 'fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4'
-    const list = kind => state.catalog.filter(c => c.kind === kind)
+    const picked = new Set()
+    let q = '', sortKey = 'new', rankFilter = 'all'
     m.innerHTML = `
-      <div class="bg-white rounded-2xl p-6 w-[760px] max-w-full max-h-[85vh] flex flex-col">
-        <div class="flex items-center justify-between mb-4">
-          <h3 class="font-black text-lg"><i class="fas fa-book-open mr-2 text-indigo-600"></i>カタログから景品を追加</h3>
+      <div class="bg-white rounded-2xl w-[960px] max-w-full max-h-[90vh] flex flex-col shadow-2xl">
+        <div class="flex items-center justify-between p-5 border-b">
+          <h3 class="font-black text-lg"><i class="fas fa-book-open mr-2 text-indigo-600"></i>景品リストから追加</h3>
           <button id="cp-close" class="w-9 h-9 rounded-full bg-slate-200 font-bold">✕</button>
         </div>
-        <div class="overflow-y-auto nice-scroll flex-1">
-          ${['win', 'lose'].map(kind => `
-            <h4 class="font-black text-sm mb-2 mt-2 ${kind === 'win' ? 'text-amber-600' : 'text-slate-500'}">${kind === 'win' ? '⭐ あたり' : '💧 ハズレ'}(${list(kind).length}件)</h4>
-            <div class="grid grid-cols-3 md:grid-cols-4 gap-3 mb-4">
-              ${list(kind).length === 0 ? '<p class="text-xs text-slate-400 col-span-4">まだ登録がありません</p>' : list(kind).map(c => `
-                <button class="cp-item border rounded-xl overflow-hidden hover:border-indigo-500 text-left" data-id="${c.id}">
-                  <div class="aspect-square bg-slate-100">${c.image ? `<img src="${c.image}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image text-2xl"></i></div>'}</div>
-                  <div class="p-2"><div class="text-xs font-bold truncate">${esc(c.name)}</div>
-                  ${c.kind === 'win' ? `<div class="text-[10px] font-black" style="color:${RANKS[Math.max(2, c.default_rank || 2)]?.[1]}">演出:${RANKS[Math.max(2, c.default_rank || 2)]?.[0] || '青'}</div>` : ''}</div>
-                </button>`).join('')}
-            </div>`).join('')}
+        <div class="px-5 pt-4 flex items-center gap-2 flex-wrap">
+          <div class="relative flex-1 min-w-[200px]"><i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <input id="cp-q" type="search" placeholder="景品名で検索…" class="w-full pl-9 pr-3 py-2 rounded-lg border font-bold text-sm"></div>
+          <select id="cp-rank" class="px-3 py-2 rounded-lg border font-bold text-sm"><option value="all">全ランク</option>${RANK_ORDER.map(r => `<option value="${r}">${RANKS[r][0]}</option>`).join('')}</select>
+          ${sortSelect('cp-sort', sortKey)}
+          <span id="cp-count" class="text-xs text-slate-500"></span>
+        </div>
+        <div id="cp-grid" class="overflow-y-auto nice-scroll flex-1 p-5"></div>
+        <div class="p-4 border-t flex items-center justify-between gap-3">
+          <span id="cp-picked" class="text-sm font-bold text-slate-600">0件選択中</span>
+          <div class="flex gap-2">
+            <button id="cp-cancel" class="px-5 py-2.5 rounded-lg bg-slate-100 font-bold">閉じる</button>
+            <button id="cp-add" class="px-6 py-2.5 rounded-lg bg-indigo-600 text-white font-black opacity-40 pointer-events-none"><i class="fas fa-plus mr-1"></i>選択した景品を追加</button>
+          </div>
         </div>
       </div>`
     document.body.appendChild(m)
+    const grid = m.querySelector('#cp-grid')
+    const render = () => {
+      const list = filterItems(state.catalog, q, sortKey, rankFilter)
+      m.querySelector('#cp-count').textContent = `${list.length}/${state.catalog.length}件`
+      grid.innerHTML = list.length === 0 ? '<p class="text-sm text-slate-400">該当する景品がありません</p>' : `<div class="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">${list.map(c => {
+        const col = rankColor(c.default_rank); const sel = picked.has(c.id)
+        return `<button class="cp-item text-left border-2 rounded-xl overflow-hidden transition ${sel ? 'border-indigo-500 ring-2 ring-indigo-200' : 'border-slate-200 hover:border-indigo-400'}" data-id="${c.id}">
+          <div class="aspect-square bg-slate-100 relative">${c.image ? `<img src="${c.image}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image text-2xl"></i></div>'}
+            ${sel ? '<div class="absolute top-1 right-1 w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs"><i class="fas fa-check"></i></div>' : ''}
+            <span class="absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[10px] font-black text-white" style="background:${col}">${rankLabel(c.default_rank)}</span></div>
+          <div class="p-2"><div class="text-xs font-bold truncate">${esc(c.name)}</div><div class="text-[11px] font-black text-slate-600">${pt(c.points)}pt</div></div>
+        </button>`
+      }).join('')}</div>`
+      grid.querySelectorAll('.cp-item').forEach(b => b.onclick = () => { const id = Number(b.dataset.id); picked.has(id) ? picked.delete(id) : picked.add(id); render() })
+      m.querySelector('#cp-picked').textContent = `${picked.size}件選択中`
+      m.querySelector('#cp-add').classList.toggle('opacity-40', picked.size === 0); m.querySelector('#cp-add').classList.toggle('pointer-events-none', picked.size === 0)
+    }
+    render()
+    m.querySelector('#cp-q').oninput = e => { q = e.target.value; render() }
+    m.querySelector('#cp-rank').onchange = e => { rankFilter = e.target.value; render() }
+    m.querySelector('#cp-sort').onchange = e => { sortKey = e.target.value; render() }
     m.querySelector('#cp-close').onclick = () => m.remove()
-    m.querySelectorAll('.cp-item').forEach(b => b.onclick = () => {
-      const c = state.catalog.find(x => x.id === Number(b.dataset.id))
-      state.prizes.push({ kind: c.kind, name: c.name, image: c.image, rank: c.kind === 'win' ? Math.max(2, c.default_rank || 2) : 0, quantity: c.kind === 'win' ? 1 : 0 })
-      m.remove()
-      renderEditor()
-    })
+    m.querySelector('#cp-cancel').onclick = () => m.remove()
+    m.querySelector('#cp-add').onclick = () => {
+      // 選択順ではなく現在の表示順で追加
+      filterItems(state.catalog, q, sortKey, rankFilter).filter(c => picked.has(c.id)).forEach(c => {
+        const rank = rankOf(c.default_rank)
+        state.prizes.push({ kind: isWinRank(rank) ? 'win' : 'lose', name: c.name, image: c.image, rank, quantity: isWinRank(rank) ? 1 : 0, points: c.points || 0 })
+      })
+      m.remove(); renderEditor()
+      toast(`${picked.size}件の景品を追加しました`)
+    }
+    setTimeout(() => m.querySelector('#cp-q').focus(), 50)
   }
 
   // ---------- 番号割当確認 ----------
@@ -417,8 +581,8 @@
               return `<tr class="border-b ${r.d ? 'bg-slate-100 text-slate-400' : isWin ? 'bg-amber-50' : ''}">
                 <td class="px-3 py-1.5 font-black">${r.n}</td>
                 <td class="px-3 py-1.5 font-bold ${r.d ? '' : isWin ? 'text-amber-700' : ''}">${esc(p?.name ?? '?')}</td>
-                <td class="px-3 py-1.5">${isWin ? '⭐あたり' : 'ハズレ'}</td>
-                <td class="px-3 py-1.5">${isWin ? `<span style="color:${RANKS[p.rank]?.[1]}" class="font-black">${RANKS[p.rank]?.[0]}</span>` : '－'}</td>
+                <td class="px-3 py-1.5">${isWin ? '⭐あたり' : 'ハズレ'}<span class="text-xs text-slate-400 ml-1">${pt(p?.points)}pt</span></td>
+                <td class="px-3 py-1.5"><span style="color:${rankColor(p?.rank)}" class="font-black">${rankLabel(p?.rank)}</span></td>
                 <td class="px-3 py-1.5 font-bold">${r.d ? '抽選済み' : '<span class="text-emerald-600">未抽選</span>'}</td>
               </tr>`
             }).join('')}</tbody>
@@ -433,40 +597,49 @@
     if (np) np.onchange = e => renderNumbers(o, Number(e.target.value) * limit, filter)
   }
 
-  // ---------- カタログ管理 ----------
+  // ---------- 景品リスト管理(統合・検索・並び替え・ポイント) ----------
+  const catUI = { q: '', sort: 'new', rank: 'all' }
   async function loadCatalog() {
     await ensureCatalog()
     state.view = 'catalog'
-    const list = kind => state.catalog.filter(c => c.kind === kind)
+    renderCatalog()
+  }
+  function renderCatalog() {
+    const list = filterItems(state.catalog, catUI.q, catUI.sort, catUI.rank)
     app.innerHTML = layout(`
-      <h2 class="text-2xl font-black mb-2">景品カタログ</h2>
-      <p class="text-slate-500 text-sm mb-6">一度登録した あたり/ハズレ の名前と画像はここにインデックスされ、オリパ作成時に呼び出せます。</p>
-      ${['win', 'lose'].map(kind => `
-        <div class="flex items-center justify-between mb-3 mt-6">
-          <h3 class="font-black ${kind === 'win' ? 'text-amber-600' : 'text-slate-500'} text-lg">${kind === 'win' ? '⭐ あたりカタログ' : '💧 ハズレカタログ'}(${list(kind).length}件)</h3>
-          <button class="cat-add px-4 py-2 rounded-lg ${kind === 'win' ? 'bg-amber-500' : 'bg-slate-500'} text-white font-bold text-sm" data-kind="${kind}"><i class="fas fa-plus mr-1"></i>新規登録</button>
-        </div>
-        <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
-          ${list(kind).length === 0 ? '<p class="text-sm text-slate-400 col-span-6">まだ登録がありません</p>' : list(kind).map(c => `
-            <div class="bg-white rounded-xl shadow border overflow-hidden">
-              <div class="aspect-square bg-slate-100 relative">
-                ${c.image ? `<img src="${c.image}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image text-3xl"></i></div>'}
-                <label class="absolute bottom-0 inset-x-0 cursor-pointer bg-black/55 text-white text-[10px] text-center py-1">画像変更<input type="file" accept="image/*" class="cat-img hidden" data-id="${c.id}"></label>
-              </div>
-              <div class="p-2.5">
-                <input type="text" class="cat-name w-full text-sm font-bold border-b border-transparent focus:border-slate-300 outline-none" value="${esc(c.name)}" data-id="${c.id}">
-                ${c.kind === 'win' ? `<select class="cat-rank w-full text-xs mt-1 border rounded px-1 py-0.5" data-id="${c.id}">
-                  ${Object.entries(RANKS).map(([r, [l]]) => `<option value="${r}" ${Math.max(2, Number(c.default_rank) || 2) === Number(r) ? 'selected' : ''}>演出:${l}</option>`).join('')}</select>` : ''}
-                <button class="cat-del w-full mt-2 py-1 rounded bg-red-50 text-red-500 text-xs font-bold" data-id="${c.id}"><i class="fas fa-trash mr-1"></i>削除</button>
-              </div>
-            </div>`).join('')}
-        </div>`).join('')}`, 'catalog')
+      <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
+        <h2 class="text-2xl font-black">景品リスト <span class="text-sm text-slate-400 font-bold">${state.catalog.length}件</span></h2>
+        <button id="cat-add" class="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black"><i class="fas fa-plus mr-1"></i>景品を新規登録</button>
+      </div>
+      <p class="text-slate-500 text-sm mb-4">登録した景品(名前・画像・演出ランク・ポイント)はオリパ作成時に呼び出せます。演出「白」=ハズレ扱い。ポイントは1pt=1円換算で還元率の計算に使われます。</p>
+      <div class="bg-white rounded-2xl shadow p-4 mb-4 flex items-center gap-2 flex-wrap">
+        <div class="relative flex-1 min-w-[220px]"><i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+          <input id="cat-q" type="search" value="${esc(catUI.q)}" placeholder="景品名で検索…" class="w-full pl-9 pr-3 py-2 rounded-lg border font-bold text-sm"></div>
+        <select id="cat-rank" class="px-3 py-2 rounded-lg border font-bold text-sm"><option value="all" ${catUI.rank === 'all' ? 'selected' : ''}>全ランク</option>${RANK_ORDER.map(r => `<option value="${r}" ${catUI.rank === String(r) ? 'selected' : ''}>${RANKS[r][0]}</option>`).join('')}</select>
+        ${sortSelect('cat-sort', catUI.sort)}
+        <span class="text-xs text-slate-500">${list.length}件表示</span>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
+        ${list.length === 0 ? '<p class="text-sm text-slate-400 col-span-6">該当する景品がありません</p>' : list.map(c => `
+          <div class="bg-white rounded-xl shadow border overflow-hidden" style="border-top:4px solid ${rankColor(c.default_rank)}">
+            <div class="aspect-square bg-slate-100 relative">
+              ${c.image ? `<img src="${c.image}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image text-3xl"></i></div>'}
+              <label class="absolute bottom-0 inset-x-0 cursor-pointer bg-black/55 text-white text-[10px] text-center py-1">画像変更<input type="file" accept="image/*" class="cat-img hidden" data-id="${c.id}"></label>
+            </div>
+            <div class="p-2.5 space-y-1.5">
+              <input type="text" class="cat-name w-full text-sm font-bold border-b border-transparent focus:border-slate-300 outline-none" value="${esc(c.name)}" data-id="${c.id}">
+              ${rankSelect('cat-rank-sel w-full text-xs border rounded px-1 py-1 font-bold', c.default_rank, `data-id="${c.id}" style="color:${rankColor(c.default_rank)}"`)}
+              <label class="flex items-center gap-1"><input type="number" min="0" class="cat-pts flex-1 text-xs border rounded px-2 py-1 text-right font-bold" value="${c.points || 0}" data-id="${c.id}"><span class="text-xs text-slate-500">pt</span></label>
+              <button class="cat-del w-full py-1 rounded bg-red-50 text-red-500 text-xs font-bold" data-id="${c.id}"><i class="fas fa-trash mr-1"></i>削除</button>
+            </div>
+          </div>`).join('')}
+      </div>`, 'catalog')
     bindNav()
-    app.querySelectorAll('.cat-add').forEach(b => b.onclick = async () => {
-      const name = prompt(`${b.dataset.kind === 'win' ? 'あたり' : 'ハズレ'}の名前を入力してください`)
-      if (!name) return
-      try { await api.post('/api/admin/catalog', { kind: b.dataset.kind, name, default_rank: b.dataset.kind === 'win' ? 2 : 0 }); loadCatalog() } catch (e) { toast(errMsg(e), true) }
-    })
+    const qi = document.getElementById('cat-q')
+    qi.oninput = e => { catUI.q = e.target.value; const pos = qi.selectionStart; renderCatalog(); const n = document.getElementById('cat-q'); n.focus(); n.setSelectionRange(pos, pos) }
+    document.getElementById('cat-rank').onchange = e => { catUI.rank = e.target.value; renderCatalog() }
+    document.getElementById('cat-sort').onchange = e => { catUI.sort = e.target.value; renderCatalog() }
+    document.getElementById('cat-add').onclick = () => catalogAddModal()
     app.querySelectorAll('.cat-img').forEach(inp => inp.onchange = async e => {
       if (!e.target.files[0]) return
       const image = await fileToDataUrl(e.target.files[0], 700)
@@ -475,17 +648,67 @@
     })
     app.querySelectorAll('.cat-name').forEach(inp => inp.onchange = async () => {
       await api.put(`/api/admin/catalog/${inp.dataset.id}`, { name: inp.value })
+      const c = state.catalog.find(x => x.id === Number(inp.dataset.id)); if (c) c.name = inp.value
       toast('名前を更新しました')
     })
-    app.querySelectorAll('.cat-rank').forEach(sel => sel.onchange = async () => {
+    app.querySelectorAll('.cat-rank-sel').forEach(sel => sel.onchange = async () => {
       await api.put(`/api/admin/catalog/${sel.dataset.id}`, { default_rank: Number(sel.value) })
-      toast('演出ランクを更新しました')
+      const c = state.catalog.find(x => x.id === Number(sel.dataset.id)); if (c) { c.default_rank = Number(sel.value); c.kind = isWinRank(c.default_rank) ? 'win' : 'lose' }
+      toast('演出ランクを更新しました'); renderCatalog()
+    })
+    app.querySelectorAll('.cat-pts').forEach(inp => inp.onchange = async () => {
+      const v = Math.max(0, Number(inp.value) || 0)
+      await api.put(`/api/admin/catalog/${inp.dataset.id}`, { points: v })
+      const c = state.catalog.find(x => x.id === Number(inp.dataset.id)); if (c) c.points = v
+      toast('ポイントを更新しました')
     })
     app.querySelectorAll('.cat-del').forEach(b => b.onclick = async () => {
-      if (!confirm('カタログから削除しますか?(作成済みオリパには影響しません)')) return
+      if (!confirm('景品リストから削除しますか?(作成済みオリパには影響しません)')) return
       await api.delete(`/api/admin/catalog/${b.dataset.id}`)
       loadCatalog()
     })
+  }
+  // 新規登録モーダル(名前・演出・ポイント・画像)
+  function catalogAddModal() {
+    const m = document.createElement('div')
+    m.className = 'fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4'
+    let image = null
+    m.innerHTML = `
+      <div class="bg-white rounded-2xl p-6 w-[480px] max-w-full shadow-2xl">
+        <h3 class="font-black text-lg mb-4"><i class="fas fa-gift mr-2 text-emerald-600"></i>景品を新規登録</h3>
+        <div class="flex gap-4">
+          <label class="w-28 h-28 shrink-0 rounded-xl border-2 border-dashed bg-slate-50 flex items-center justify-center cursor-pointer overflow-hidden relative" id="ca-imgbox">
+            <span class="text-slate-400 text-xs text-center"><i class="fas fa-image text-2xl block mb-1"></i>画像</span>
+            <input id="ca-img" type="file" accept="image/*" class="hidden"></label>
+          <div class="flex-1 space-y-3">
+            <input id="ca-name" type="text" placeholder="景品名" class="w-full px-3 py-2.5 rounded-lg border font-bold">
+            ${rankSelect('w-full px-3 py-2.5 rounded-lg border font-bold', 2, 'id="ca-rank"')}
+            <label class="flex items-center gap-2"><input id="ca-pts" type="number" min="0" value="0" class="flex-1 px-3 py-2.5 rounded-lg border font-bold text-right"><span class="text-sm text-slate-500">pt(1pt=1円)</span></label>
+          </div>
+        </div>
+        <div class="flex gap-2 mt-5">
+          <button id="ca-cancel" class="flex-1 py-3 rounded-xl bg-slate-100 font-bold">キャンセル</button>
+          <button id="ca-ok" class="flex-1 py-3 rounded-xl bg-emerald-600 text-white font-black">登録</button>
+        </div>
+      </div>`
+    document.body.appendChild(m)
+    const onImg = async e => {
+      if (!e.target.files[0]) return
+      image = await fileToDataUrl(e.target.files[0], 700)
+      m.querySelector('#ca-imgbox').innerHTML = `<img src="${image}" class="w-full h-full object-cover"><input id="ca-img" type="file" accept="image/*" class="hidden">`
+      m.querySelector('#ca-img').onchange = onImg
+    }
+    m.querySelector('#ca-img').onchange = onImg
+    m.querySelector('#ca-cancel').onclick = () => m.remove()
+    m.querySelector('#ca-ok').onclick = async () => {
+      const name = m.querySelector('#ca-name').value.trim()
+      if (!name) return toast('景品名を入力してください', true)
+      try {
+        await api.post('/api/admin/catalog', { name, image, default_rank: Number(m.querySelector('#ca-rank').value), points: Number(m.querySelector('#ca-pts').value) || 0 })
+        m.remove(); toast('登録しました'); loadCatalog()
+      } catch (e) { toast(errMsg(e), true) }
+    }
+    setTimeout(() => m.querySelector('#ca-name').focus(), 50)
   }
 
   // ---------- 履歴 ----------
