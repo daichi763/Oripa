@@ -206,7 +206,7 @@
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full flex flex-col bg-slate-50">
-        <header class="flex items-center justify-between px-6 py-3 border-b border-amber-300 bg-white gap-4 flex-wrap">
+        <header class="flex items-center justify-between pl-6 pr-20 py-3 border-b border-amber-300 bg-white gap-4 flex-wrap">
           <div class="flex items-center gap-4">
             <button id="back-btn" class="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-arrow-left"></i></button>
             <h1 class="text-xl font-black truncate max-w-[30vw]">${esc(o.name)}</h1>
@@ -218,7 +218,7 @@
             <button id="sort-btn" class="px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-sort mr-1"></i>${state.sortMode === 'asc' ? '番号順' : '残数字優先'}</button>
             <button id="random-btn" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-bold"><i class="fas fa-dice mr-1"></i>残り分ランダム</button>
             <button id="clear-btn" class="px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-eraser mr-1"></i>クリア</button>
-            <button id="start-btn" class="btn-glow px-8 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-lg text-white ${state.selected.size === state.ticketCount ? '' : 'opacity-40 pointer-events-none'}">
+            <button id="start-btn" class="btn-glow px-8 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-lg text-white ${state.selected.size === state.ticketCount ? 'ready-pulse' : 'opacity-40 pointer-events-none'}" ${state.selected.size === state.ticketCount ? 'data-ready-fx="1"' : ''}>
               <i class="fas fa-bolt mr-2"></i>抽選スタート!</button>
           </div>
         </header>
@@ -232,12 +232,13 @@
             <button id="pg-next" class="px-3 py-1 rounded bg-white border border-slate-300 text-slate-600 ${state.page >= totalPages - 1 ? 'opacity-30 pointer-events-none' : ''}"><i class="fas fa-chevron-right"></i></button>
           </div>` : ''}
         </div>
-        <main class="flex-1 overflow-y-auto nice-scroll p-5">
-          <div class="numgrid">${nums.map(n => {
+        <main id="num-scroll" class="flex-1 overflow-y-auto nice-scroll p-5 touch-scroll">
+          <div class="numgrid" id="numgrid">${nums.map(n => {
             const drawn = state.drawnInRange.has(n)
             const sel = state.selected.has(n)
             return `<div class="numcell ${drawn ? 'drawn' : ''} ${sel ? 'sel' : ''}" data-n="${n}">${n}</div>`
           }).join('')}</div>
+          <p class="text-center text-xs text-slate-400 mt-4 pb-6"><i class="fas fa-hand-pointer mr-1"></i>タップで1つずつ選択|指で横になぞると連続選択(選択済みをなぞると解除)</p>
         </main>
       </div>`
     bindMute()
@@ -260,23 +261,135 @@
       SFX.ok()
       renderSelect()
     }
-    app.querySelectorAll('.numcell:not(.drawn)').forEach(cell => {
-      cell.onclick = () => {
-        const n = Number(cell.dataset.n)
-        if (state.selected.has(n)) {
-          state.selected.delete(n); cell.classList.remove('sel'); SFX.deselect()
-        } else {
-          if (state.selected.size >= state.ticketCount) { toast(`選べるのは${state.ticketCount}個までです`, true); return }
-          state.selected.add(n); cell.classList.add('sel'); SFX.select()
-        }
-        document.getElementById('remain-count').textContent = state.ticketCount - state.selected.size
-        document.getElementById('sel-view').textContent = [...state.selected].sort((a, b) => a - b).slice(0, 30).join(', ') + (state.selected.size > 30 ? ` 他${state.selected.size - 30}件` : '')
-        const sb = document.getElementById('start-btn')
-        sb.classList.toggle('opacity-40', state.selected.size !== state.ticketCount)
-        sb.classList.toggle('pointer-events-none', state.selected.size !== state.ticketCount)
-      }
-    })
+    bindNumberGrid()
     document.getElementById('start-btn').onclick = () => startDraw()
+  }
+
+  // ---------- 番号グリッドのタッチ操作(タップ/なぞり連続選択/自動スクロール) ----------
+  const vibrate = ms => { try { if (navigator.vibrate) navigator.vibrate(ms) } catch (e) { } }
+  function updateSelectionUI() {
+    const rc = document.getElementById('remain-count')
+    if (rc) rc.textContent = state.ticketCount - state.selected.size
+    const sv = document.getElementById('sel-view')
+    if (sv) sv.textContent = [...state.selected].sort((a, b) => a - b).slice(0, 30).join(', ') + (state.selected.size > 30 ? ` 他${state.selected.size - 30}件` : '')
+    const sb = document.getElementById('start-btn')
+    if (sb) {
+      const ready = state.selected.size === state.ticketCount
+      sb.classList.toggle('opacity-40', !ready)
+      sb.classList.toggle('pointer-events-none', !ready)
+      if (ready && !sb.dataset.readyFx) { sb.dataset.readyFx = '1'; sb.classList.add('ready-pulse'); SFX.ok(); vibrate([30, 40, 30]) }
+      if (!ready) { delete sb.dataset.readyFx; sb.classList.remove('ready-pulse') }
+    }
+  }
+  // 1マスの選択/解除。mode: 'toggle' | 'add' | 'remove'
+  let limitToastAt = 0
+  function applyCell(cell, mode) {
+    if (!cell || cell.classList.contains('drawn')) return false
+    const n = Number(cell.dataset.n)
+    const has = state.selected.has(n)
+    if (mode === 'toggle') mode = has ? 'remove' : 'add'
+    if (mode === 'add') {
+      if (has) return false
+      if (state.selected.size >= state.ticketCount) {
+        if (Date.now() - limitToastAt > 1500) { limitToastAt = Date.now(); toast(`選べるのは${state.ticketCount}個までです`, true); vibrate(60) }
+        return false
+      }
+      state.selected.add(n); cell.classList.add('sel'); cell.classList.add('pop'); setTimeout(() => cell.classList.remove('pop'), 180)
+      SFX.select(); vibrate(10)
+    } else {
+      if (!has) return false
+      state.selected.delete(n); cell.classList.remove('sel'); SFX.deselect(); vibrate(8)
+    }
+    updateSelectionUI()
+    return true
+  }
+  function bindNumberGrid() {
+    const grid = document.getElementById('numgrid')
+    const scroller = document.getElementById('num-scroll')
+    if (!grid || !scroller) return
+    const cellAt = (x, y) => { const el = document.elementFromPoint(x, y); return el && el.classList && el.classList.contains('numcell') ? el : null }
+
+    // マウス(PC)用: クリックはpointerイベント側で処理するのでclickは無効化
+    grid.addEventListener('click', e => e.preventDefault())
+
+    let ptr = null // { id, startX, startY, startCell, mode:'pending'|'paint'|'scroll'|'tap', visited:Set, lastX,lastY }
+    let autoTimer = null
+    const stopAuto = () => { if (autoTimer) { cancelAnimationFrame(autoTimer); autoTimer = null } }
+    const autoScroll = () => {
+      if (!ptr || ptr.mode !== 'paint') return stopAuto()
+      const r = scroller.getBoundingClientRect()
+      const edge = 70
+      let dy = 0
+      if (ptr.lastY < r.top + edge) dy = -Math.ceil((r.top + edge - ptr.lastY) / 4) - 2
+      else if (ptr.lastY > r.bottom - edge) dy = Math.ceil((ptr.lastY - (r.bottom - edge)) / 4) + 2
+      if (dy !== 0) {
+        scroller.scrollTop += dy
+        const c = cellAt(ptr.lastX, ptr.lastY)
+        if (c && !ptr.visited.has(c)) { ptr.visited.add(c); applyCell(c, ptr.paintMode) }
+      }
+      autoTimer = requestAnimationFrame(autoScroll)
+    }
+
+    grid.addEventListener('pointerdown', e => {
+      if (ptr || (e.pointerType === 'mouse' && e.button !== 0)) return
+      const cell = cellAt(e.clientX, e.clientY)
+      ptr = { id: e.pointerId, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY, startCell: cell, mode: 'pending', visited: new Set(), paintMode: null, type: e.pointerType }
+      if (cell && !cell.classList.contains('drawn')) cell.classList.add('press')
+    })
+    const onMove = e => {
+      if (!ptr || e.pointerId !== ptr.id) return
+      ptr.lastX = e.clientX; ptr.lastY = e.clientY
+      if (ptr.mode === 'pending') {
+        const dx = e.clientX - ptr.startX, dy = e.clientY - ptr.startY
+        const dist = Math.hypot(dx, dy)
+        if (dist < 10) return
+        // 縦方向優位の動き → スクロール(ブラウザに任せる)。横方向優位 or マウス → なぞり選択
+        if (ptr.type !== 'mouse' && Math.abs(dy) > Math.abs(dx) * 1.3) {
+          ptr.mode = 'scroll'
+          if (ptr.startCell) ptr.startCell.classList.remove('press')
+          return
+        }
+        ptr.mode = 'paint'
+        grid.classList.add('painting')
+        try { grid.setPointerCapture(e.pointerId) } catch (err) { }
+        // なぞり開始マスの状態で「追加」か「解除」を決める
+        const sc = ptr.startCell
+        ptr.paintMode = (sc && !sc.classList.contains('drawn') && state.selected.has(Number(sc.dataset.n))) ? 'remove' : 'add'
+        if (sc) { sc.classList.remove('press'); ptr.visited.add(sc); applyCell(sc, ptr.paintMode) }
+        autoScroll()
+      }
+      if (ptr.mode === 'paint') {
+        e.preventDefault()
+        // 前回位置から今回位置まで補間して取りこぼしを防ぐ
+        const steps = Math.max(1, Math.ceil(Math.hypot(e.clientX - (ptr.prevX ?? e.clientX), e.clientY - (ptr.prevY ?? e.clientY)) / 18))
+        for (let i = 1; i <= steps; i++) {
+          const x = (ptr.prevX ?? e.clientX) + ((e.clientX - (ptr.prevX ?? e.clientX)) * i) / steps
+          const y = (ptr.prevY ?? e.clientY) + ((e.clientY - (ptr.prevY ?? e.clientY)) * i) / steps
+          const c = cellAt(x, y)
+          if (c && !ptr.visited.has(c)) { ptr.visited.add(c); applyCell(c, ptr.paintMode) }
+        }
+        ptr.prevX = e.clientX; ptr.prevY = e.clientY
+      }
+    }
+    const onUp = (e, cancelled = false) => {
+      if (!ptr || e.pointerId !== ptr.id) return
+      if (ptr.startCell) ptr.startCell.classList.remove('press')
+      if (ptr.mode === 'pending' && !cancelled) {
+        // 動かさずに離した → タップ(トグル)
+        applyCell(ptr.startCell, 'toggle')
+      }
+      grid.classList.remove('painting')
+      try { grid.releasePointerCapture(ptr.id) } catch (err) { }
+      stopAuto()
+      ptr = null
+    }
+    grid.addEventListener('pointermove', onMove, { passive: false })
+    grid.addEventListener('pointerup', onUp)
+    grid.addEventListener('pointercancel', e => onUp(e, true)) // ブラウザがスクロールを開始した場合はタップ扱いしない
+    // タッチは押したマスに暗黙キャプチャされるため、grid側でsetPointerCaptureした際にマスからlostpointercaptureがバブルしてくる。
+    // grid自身がキャプチャを失った場合のみ終了処理を行う。
+    grid.addEventListener('lostpointercapture', e => { if (e.target === grid && ptr && ptr.mode === 'paint') onUp({ pointerId: ptr.id }, true) })
+    // touch-action は CSS 側で pan-y に設定(縦スクロールのみブラウザに委譲)
   }
 
   // ---------- 抽選実行 → 演出 → 結果 ----------

@@ -229,19 +229,37 @@ body { font-family: 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', sans-serif; }
 @keyframes floatUp { 0% { transform: translateY(0); opacity: 0; } 15% { opacity: 1; } 100% { transform: translateY(-70vh); opacity: 0; } }
 .float-up { animation: floatUp linear forwards; }
 
-/* ===== 数字グリッド(白基調)===== */
-.numgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; }
+/* ===== 数字グリッド(白基調・タッチ最適化)===== */
+.numgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 8px; touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.numgrid.painting { touch-action: none; }
 .numcell {
   aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
-  border-radius: 10px; font-weight: 700; cursor: pointer; user-select: none;
-  background: #fff; border: 2px solid #d8dee9; color: #334155; font-size: 15px;
+  border-radius: 12px; font-weight: 800; cursor: pointer; user-select: none; -webkit-user-select: none;
+  background: #fff; border: 2px solid #d8dee9; color: #334155; font-size: 17px;
   transition: transform .08s, background .12s, box-shadow .12s;
   box-shadow: 0 1px 3px rgba(15,23,42,.08);
+  -webkit-tap-highlight-color: transparent; touch-action: inherit;
 }
-.numcell:hover { transform: scale(1.06); border-color: #f59e0b; }
+@media (hover: hover) { .numcell:hover { transform: scale(1.06); border-color: #f59e0b; } }
+.numcell.press { transform: scale(.92); border-color: #f59e0b; background: #fff7e6; }
 .numcell.sel { background: linear-gradient(135deg,#fbbf24,#f59e0b); border-color: #f59e0b; color: #fff; box-shadow: 0 0 14px rgba(245,158,11,.55); }
+@keyframes cellPop { 0% { transform: scale(.85); } 60% { transform: scale(1.12); } 100% { transform: scale(1); } }
+.numcell.pop { animation: cellPop .18s ease-out; }
 .numcell.drawn { background: #eef1f6; border-color: #e2e8f0; color: #b6c0cf; cursor: not-allowed; text-decoration: line-through; box-shadow: none; }
 .numcell.drawn:hover { transform: none; border-color: #e2e8f0; }
+.touch-scroll { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scroll-behavior: auto; }
+@keyframes readyPulse { 0%,100% { transform: scale(1); box-shadow: 0 4px 20px rgba(245,158,11,.45); } 50% { transform: scale(1.05); box-shadow: 0 6px 34px rgba(245,158,11,.85); } }
+.ready-pulse { animation: readyPulse 1.1s ease-in-out infinite; }
+
+/* ===== タッチ全般 ===== */
+html, body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
+body.front-body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+body.front-body input, body.front-body textarea { -webkit-user-select: text; user-select: text; }
+.front-body button { min-height: 48px; -webkit-tap-highlight-color: transparent; touch-action: manipulation; transition: transform .08s ease, filter .12s ease; }
+.front-body button:active { transform: scale(.96); filter: brightness(.95); }
+.front-body .oripa-thumb:active { transform: scale(.98); }
+.front-body img { -webkit-user-drag: none; user-drag: none; pointer-events: none; }
+.front-body .oripa-thumb img { pointer-events: none; }
 
 /* スクロールバー */
 .nice-scroll::-webkit-scrollbar { width: 8px; height: 8px; }

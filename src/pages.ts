@@ -1,6 +1,8 @@
 const head = (title: string) => `
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <title>${title}</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <script src="https://cdn.tailwindcss.com"></script>
@@ -12,7 +14,7 @@ const head = (title: string) => `
 export const frontPage = `<!DOCTYPE html>
 <html lang="ja">
 <head>${head('トレカカフェ クラブクラブ|オリパ抽選')}</head>
-<body class="bg-white text-slate-800 overflow-hidden">
+<body class="bg-white text-slate-800 overflow-hidden front-body">
   <div id="app" class="w-screen h-screen relative"></div>
   <script src="/static/audio.js"></script>
   <script src="/static/video.js"></script>
