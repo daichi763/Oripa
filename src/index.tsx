@@ -80,6 +80,13 @@ async function findDrawn(db: D1Database, oripaId: number, numbers: number[]): Pr
 const normRank = (r: any) => { const n = Number(r) || 0; return n <= 1 ? 0 : Math.min(6, n) }
 const kindOf = (rank: number) => (rank >= 2 ? 'win' : 'lose')
 const normPoints = (p: any) => Math.max(0, Math.floor(Number(p) || 0))
+// タグ: 配列 or カンマ/空白区切り文字列 → 正規化したカンマ区切り(重複除去・最大20個・各30文字)
+const normTags = (t: any): string => {
+  const arr = Array.isArray(t) ? t : String(t ?? '').split(/[,、\s]+/)
+  const out: string[] = []
+  for (const raw of arr) { const v = String(raw).trim().replace(/^#/, '').slice(0, 30); if (v && !out.includes(v)) out.push(v); if (out.length >= 20) break }
+  return out.join(',')
+}
 
 async function adminAuth(c: any): Promise<boolean> {
   const pass = c.req.header('x-admin-pass') || ''
@@ -115,21 +122,21 @@ app.get('/api/admin/catalog', async (c) => {
 
 app.post('/api/admin/catalog', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
-  const { name, image, default_rank, points } = await c.req.json()
+  const { name, image, default_rank, points, tags } = await c.req.json()
   if (!name) return c.json({ error: '景品名は必須です' }, 400)
   const rank = normRank(default_rank)
-  const r = await c.env.DB.prepare('INSERT INTO catalog_items (kind,name,image,default_rank,points) VALUES (?,?,?,?,?)')
-    .bind(kindOf(rank), String(name).slice(0, 100), image || null, rank, normPoints(points)).run()
+  const r = await c.env.DB.prepare('INSERT INTO catalog_items (kind,name,image,default_rank,points,tags) VALUES (?,?,?,?,?,?)')
+    .bind(kindOf(rank), String(name).slice(0, 100), image || null, rank, normPoints(points), normTags(tags)).run()
   return c.json({ id: r.meta.last_row_id })
 })
 
 app.put('/api/admin/catalog/:id', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
   const id = Number(c.req.param('id'))
-  const { name, image, default_rank, points } = await c.req.json()
+  const { name, image, default_rank, points, tags } = await c.req.json()
   const rank = default_rank === undefined || default_rank === null ? null : normRank(default_rank)
-  await c.env.DB.prepare('UPDATE catalog_items SET name=COALESCE(?,name), image=COALESCE(?,image), default_rank=COALESCE(?,default_rank), kind=COALESCE(?,kind), points=COALESCE(?,points) WHERE id=?')
-    .bind(name ?? null, image ?? null, rank, rank === null ? null : kindOf(rank), points === undefined || points === null ? null : normPoints(points), id).run()
+  await c.env.DB.prepare('UPDATE catalog_items SET name=COALESCE(?,name), image=COALESCE(?,image), default_rank=COALESCE(?,default_rank), kind=COALESCE(?,kind), points=COALESCE(?,points), tags=COALESCE(?,tags) WHERE id=?')
+    .bind(name ?? null, image ?? null, rank, rank === null ? null : kindOf(rank), points === undefined || points === null ? null : normPoints(points), tags === undefined || tags === null ? null : normTags(tags), id).run()
   return c.json({ ok: true })
 })
 
@@ -203,8 +210,8 @@ app.put('/api/admin/oripas/:id/prizes', async (c) => {
   const stmts = [c.env.DB.prepare('DELETE FROM oripa_prizes WHERE oripa_id=?').bind(id)]
   prizes.forEach((p, i) => {
     const rank = normRank(p.rank)
-    stmts.push(c.env.DB.prepare('INSERT INTO oripa_prizes (oripa_id,idx,kind,name,image,rank,quantity,points) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(id, i, kindOf(rank), String(p.name || ''), p.image || null, rank, Math.max(0, Number(p.quantity) || 0), normPoints(p.points)))
+    stmts.push(c.env.DB.prepare('INSERT INTO oripa_prizes (oripa_id,idx,kind,name,image,rank,quantity,points,tags) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(id, i, kindOf(rank), String(p.name || ''), p.image || null, rank, Math.max(0, Number(p.quantity) || 0), normPoints(p.points), normTags(p.tags)))
   })
   await c.env.DB.batch(stmts)
   return c.json({ ok: true })

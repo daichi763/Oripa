@@ -19,7 +19,8 @@
   const pct = (a, b) => b > 0 ? (a / b * 100) : 0
   const rankSelect = (cls, value, extra = '') => `<select class="${cls}" ${extra}>${RANK_ORDER.map(r => `<option value="${r}" ${rankOf(value) === r ? 'selected' : ''}>演出:${RANKS[r][0]}</option>`).join('')}</select>`
   // 検索・並び替えの共通ユーティリティ
-  const norm = s => String(s ?? '').toLowerCase().normalize('NFKC')
+  // 検索用正規化: 小文字化・全角半角統一・ひらがな→カタカナ(かな違いでもヒット)
+  const norm = s => String(s ?? '').toLowerCase().normalize('NFKC').replace(/[\u3041-\u3096]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60))
   const SORTS = {
     new: ['登録が新しい順', (a, b) => (b.id || 0) - (a.id || 0)],
     old: ['登録が古い順', (a, b) => (a.id || 0) - (b.id || 0)],
@@ -29,10 +30,15 @@
     pt_desc: ['ポイント 高→低', (a, b) => (b.points || 0) - (a.points || 0)],
     pt_asc: ['ポイント 低→高', (a, b) => (a.points || 0) - (b.points || 0)]
   }
+  const tagList = t => String(t || '').split(',').map(x => x.trim()).filter(Boolean)
+  const tagsHtml = (t, cls = '') => tagList(t).map(x => `<span class="tag-chip ${cls}">${esc(x)}</span>`).join('')
   const sortSelect = (id, cur) => `<select id="${id}" class="px-3 py-2 rounded-lg border font-bold text-sm">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`
   const filterItems = (items, q, sortKey, rankFilter = 'all') => {
     const nq = norm(q).trim()
-    let out = items.filter(it => (!nq || norm(it.name).includes(nq)) && (rankFilter === 'all' || rankOf(it.default_rank ?? it.rank) === Number(rankFilter)))
+    // 検索: 空白区切りで複数語 AND。名前・タグが対象
+    const words = nq.split(/\s+/).filter(Boolean)
+    const hay = it => norm(it.name) + ' ' + norm(it.tags || '').replace(/,/g, ' ')
+    let out = items.filter(it => (words.length === 0 || words.every(w => hay(it).includes(w))) && (rankFilter === 'all' || rankOf(it.default_rank ?? it.rank) === Number(rankFilter)))
     const fn = SORTS[sortKey]?.[1]; if (fn) out = [...out].sort(fn)
     return out
   }
@@ -177,7 +183,7 @@
       const o = state.oripas.find(x => x.id === id)
       const { data } = await api.get(`/api/admin/oripas/${id}/prizes`)
       state.current = { ...o }
-      state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: rankOf(p.rank), quantity: p.quantity, drawn: p.drawn, points: p.points || 0 }))
+      state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: rankOf(p.rank), quantity: p.quantity, drawn: p.drawn, points: p.points || 0, tags: p.tags || '' }))
     } else {
       state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0 }
       state.prizes = []
@@ -203,7 +209,10 @@
         ${p.image ? `<img src="${p.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`}
         ${editable ? `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex items-end justify-center"><input type="file" accept="image/*" class="p-img hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center">画像</span></label>` : ''}
       </div>
-      <input type="text" class="p-name flex-1 min-w-[160px] px-3 py-2 rounded-lg border border-slate-300 font-bold" value="${esc(p.name)}" placeholder="景品名" ${editable ? '' : 'disabled'}>
+      <div class="flex-1 min-w-[160px] flex flex-col gap-1">
+        <input type="text" class="p-name w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold" value="${esc(p.name)}" placeholder="景品名" ${editable ? '' : 'disabled'}>
+        ${editable ? `<input type="text" class="p-tags w-full px-2 py-1 rounded-md border border-slate-200 text-[11px] text-slate-600" value="${esc(tagList(p.tags).join(', '))}" placeholder="タグ(カンマ区切り 例: ポケカ, SAR)">` : `<div class="flex flex-wrap gap-1">${tagsHtml(p.tags)}</div>`}
+      </div>
       ${rankSelect('p-rank px-2 py-2 rounded-lg border border-slate-300 font-bold shrink-0 text-sm', p.rank, editable ? `style="color:${c}"` : `disabled style="color:${c}"`)}
       <label class="flex items-center gap-1 shrink-0" title="ポイント(1pt=1円換算)">
         <input type="number" min="0" class="p-pts w-[88px] px-2 py-2 rounded-lg border border-slate-300 text-right font-bold" value="${p.points || 0}" ${editable ? '' : 'disabled'}>
@@ -367,6 +376,7 @@
         row.querySelector('.p-name').oninput = e => p.name = e.target.value
         row.querySelector('.p-qty').oninput = e => { p.quantity = Number(e.target.value) || 0; updateQtyCheck() }
         row.querySelector('.p-pts').oninput = e => { p.points = Math.max(0, Number(e.target.value) || 0); updateQtyCheck() }
+        const tg = row.querySelector('.p-tags'); if (tg) tg.oninput = e => p.tags = e.target.value
         const rk = row.querySelector('.p-rank')
         if (rk) rk.onchange = e => { p.rank = rankOf(e.target.value); p.kind = isWinRank(p.rank) ? 'win' : 'lose'; renderEditor() }
         const img = row.querySelector('.p-img')
@@ -385,7 +395,7 @@
         if (sv) sv.onclick = async () => {
           if (!p.name) return toast('景品名を入力してください', true)
           try {
-            await api.post('/api/admin/catalog', { name: p.name, image: p.image, default_rank: p.rank, points: p.points })
+            await api.post('/api/admin/catalog', { name: p.name, image: p.image, default_rank: p.rank, points: p.points, tags: p.tags })
             toast(`「${p.name}」を景品リストに保存しました`)
             ensureCatalog()
           } catch (e) { toast(errMsg(e), true) }
@@ -486,7 +496,7 @@
         </div>
         <div class="px-5 pt-4 flex items-center gap-2 flex-wrap">
           <div class="relative flex-1 min-w-[200px]"><i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-            <input id="cp-q" type="search" placeholder="景品名で検索…" class="w-full pl-9 pr-3 py-2 rounded-lg border font-bold text-sm"></div>
+            <input id="cp-q" type="search" placeholder="景品名・タグで検索(空白区切りで複数指定)…" class="w-full pl-9 pr-3 py-2 rounded-lg border font-bold text-sm"></div>
           <select id="cp-rank" class="px-3 py-2 rounded-lg border font-bold text-sm"><option value="all">全ランク</option>${RANK_ORDER.map(r => `<option value="${r}">${RANKS[r][0]}</option>`).join('')}</select>
           ${sortSelect('cp-sort', sortKey)}
           <span id="cp-count" class="text-xs text-slate-500"></span>
@@ -511,7 +521,7 @@
           <div class="aspect-square bg-slate-100 relative">${c.image ? `<img src="${c.image}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image text-2xl"></i></div>'}
             ${sel ? '<div class="absolute top-1 right-1 w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs"><i class="fas fa-check"></i></div>' : ''}
             <span class="absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[10px] font-black text-white" style="background:${col}">${rankLabel(c.default_rank)}</span></div>
-          <div class="p-2"><div class="text-xs font-bold truncate">${esc(c.name)}</div><div class="text-[11px] font-black text-slate-600">${pt(c.points)}pt</div></div>
+          <div class="p-2"><div class="text-xs font-bold truncate">${esc(c.name)}</div><div class="text-[11px] font-black text-slate-600">${pt(c.points)}pt</div><div class="flex flex-wrap gap-0.5 mt-1">${tagsHtml(c.tags, 'tag-xs')}</div></div>
         </button>`
       }).join('')}</div>`
       grid.querySelectorAll('.cp-item').forEach(b => b.onclick = () => { const id = Number(b.dataset.id); picked.has(id) ? picked.delete(id) : picked.add(id); render() })
@@ -528,7 +538,7 @@
       // 選択順ではなく現在の表示順で追加
       filterItems(state.catalog, q, sortKey, rankFilter).filter(c => picked.has(c.id)).forEach(c => {
         const rank = rankOf(c.default_rank)
-        state.prizes.push({ kind: isWinRank(rank) ? 'win' : 'lose', name: c.name, image: c.image, rank, quantity: isWinRank(rank) ? 1 : 0, points: c.points || 0 })
+        state.prizes.push({ kind: isWinRank(rank) ? 'win' : 'lose', name: c.name, image: c.image, rank, quantity: isWinRank(rank) ? 1 : 0, points: c.points || 0, tags: c.tags || '' })
       })
       m.remove(); renderEditor()
       toast(`${picked.size}件の景品を追加しました`)
@@ -611,10 +621,10 @@
         <h2 class="text-2xl font-black">景品リスト <span class="text-sm text-slate-400 font-bold">${state.catalog.length}件</span></h2>
         <button id="cat-add" class="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black"><i class="fas fa-plus mr-1"></i>景品を新規登録</button>
       </div>
-      <p class="text-slate-500 text-sm mb-4">登録した景品(名前・画像・演出ランク・ポイント)はオリパ作成時に呼び出せます。演出「白」=ハズレ扱い。ポイントは1pt=1円換算で還元率の計算に使われます。</p>
+      <p class="text-slate-500 text-sm mb-4">登録した景品(名前・画像・演出ランク・ポイント・タグ)はオリパ作成時に呼び出せます。演出「白」=ハズレ扱い。ポイントは還元率の計算に使われます(1pt=1円換算)。タグは検索対象になります。</p>
       <div class="bg-white rounded-2xl shadow p-4 mb-4 flex items-center gap-2 flex-wrap">
         <div class="relative flex-1 min-w-[220px]"><i class="fas fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-          <input id="cat-q" type="search" value="${esc(catUI.q)}" placeholder="景品名で検索…" class="w-full pl-9 pr-3 py-2 rounded-lg border font-bold text-sm"></div>
+          <input id="cat-q" type="search" value="${esc(catUI.q)}" placeholder="景品名・タグで検索(空白区切りで複数指定)…" class="w-full pl-9 pr-3 py-2 rounded-lg border font-bold text-sm"></div>
         <select id="cat-rank" class="px-3 py-2 rounded-lg border font-bold text-sm"><option value="all" ${catUI.rank === 'all' ? 'selected' : ''}>全ランク</option>${RANK_ORDER.map(r => `<option value="${r}" ${catUI.rank === String(r) ? 'selected' : ''}>${RANKS[r][0]}</option>`).join('')}</select>
         ${sortSelect('cat-sort', catUI.sort)}
         <span class="text-xs text-slate-500">${list.length}件表示</span>
@@ -626,10 +636,15 @@
               ${c.image ? `<img src="${c.image}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image text-3xl"></i></div>'}
               <label class="absolute bottom-0 inset-x-0 cursor-pointer bg-black/55 text-white text-[10px] text-center py-1">画像変更<input type="file" accept="image/*" class="cat-img hidden" data-id="${c.id}"></label>
             </div>
-            <div class="p-2.5 space-y-1.5">
-              <input type="text" class="cat-name w-full text-sm font-bold border-b border-transparent focus:border-slate-300 outline-none" value="${esc(c.name)}" data-id="${c.id}">
-              ${rankSelect('cat-rank-sel w-full text-xs border rounded px-1 py-1 font-bold', c.default_rank, `data-id="${c.id}" style="color:${rankColor(c.default_rank)}"`)}
-              <label class="flex items-center gap-1"><input type="number" min="0" class="cat-pts flex-1 text-xs border rounded px-2 py-1 text-right font-bold" value="${c.points || 0}" data-id="${c.id}"><span class="text-xs text-slate-500">pt</span></label>
+            <div class="p-2.5 space-y-1.5 min-w-0">
+              <input type="text" class="cat-name w-full min-w-0 text-sm font-bold border-b border-transparent focus:border-slate-300 outline-none" value="${esc(c.name)}" data-id="${c.id}" placeholder="景品名">
+              ${rankSelect('cat-rank-sel w-full min-w-0 text-xs border rounded px-1 py-1 font-bold', c.default_rank, `data-id="${c.id}" style="color:${rankColor(c.default_rank)}"`)}
+              <div class="flex items-center border rounded overflow-hidden min-w-0">
+                <input type="number" min="0" class="cat-pts flex-1 min-w-0 text-xs px-2 py-1 text-right font-bold outline-none" value="${c.points || 0}" data-id="${c.id}">
+                <span class="text-[11px] text-slate-500 font-bold px-1.5 bg-slate-50 border-l self-stretch flex items-center shrink-0">pt</span>
+              </div>
+              <input type="text" class="cat-tags w-full min-w-0 text-[11px] border rounded px-2 py-1 text-slate-600" value="${esc(tagList(c.tags).join(', '))}" data-id="${c.id}" placeholder="タグ(カンマ区切り)">
+              <div class="flex flex-wrap gap-1 min-h-[16px]">${tagsHtml(c.tags, 'tag-xs')}</div>
               <button class="cat-del w-full py-1 rounded bg-red-50 text-red-500 text-xs font-bold" data-id="${c.id}"><i class="fas fa-trash mr-1"></i>削除</button>
             </div>
           </div>`).join('')}
@@ -655,6 +670,11 @@
       await api.put(`/api/admin/catalog/${sel.dataset.id}`, { default_rank: Number(sel.value) })
       const c = state.catalog.find(x => x.id === Number(sel.dataset.id)); if (c) { c.default_rank = Number(sel.value); c.kind = isWinRank(c.default_rank) ? 'win' : 'lose' }
       toast('演出ランクを更新しました'); renderCatalog()
+    })
+    app.querySelectorAll('.cat-tags').forEach(inp => inp.onchange = async () => {
+      await api.put(`/api/admin/catalog/${inp.dataset.id}`, { tags: inp.value })
+      const c = state.catalog.find(x => x.id === Number(inp.dataset.id)); if (c) c.tags = tagList(inp.value).join(',')
+      toast('タグを更新しました'); renderCatalog()
     })
     app.querySelectorAll('.cat-pts').forEach(inp => inp.onchange = async () => {
       const v = Math.max(0, Number(inp.value) || 0)
@@ -683,7 +703,8 @@
           <div class="flex-1 space-y-3">
             <input id="ca-name" type="text" placeholder="景品名" class="w-full px-3 py-2.5 rounded-lg border font-bold">
             ${rankSelect('w-full px-3 py-2.5 rounded-lg border font-bold', 2, 'id="ca-rank"')}
-            <label class="flex items-center gap-2"><input id="ca-pts" type="number" min="0" value="0" class="flex-1 px-3 py-2.5 rounded-lg border font-bold text-right"><span class="text-sm text-slate-500">pt(1pt=1円)</span></label>
+            <div class="flex items-center border rounded-lg overflow-hidden"><input id="ca-pts" type="number" min="0" value="0" class="flex-1 min-w-0 px-3 py-2.5 font-bold text-right outline-none"><span class="text-sm text-slate-500 font-bold px-3 bg-slate-50 border-l self-stretch flex items-center shrink-0">pt</span></div>
+            <input id="ca-tags" type="text" placeholder="タグ(カンマ区切り 例: ポケカ, SAR, 151)" class="w-full px-3 py-2.5 rounded-lg border text-sm">
           </div>
         </div>
         <div class="flex gap-2 mt-5">
@@ -704,7 +725,7 @@
       const name = m.querySelector('#ca-name').value.trim()
       if (!name) return toast('景品名を入力してください', true)
       try {
-        await api.post('/api/admin/catalog', { name, image, default_rank: Number(m.querySelector('#ca-rank').value), points: Number(m.querySelector('#ca-pts').value) || 0 })
+        await api.post('/api/admin/catalog', { name, image, default_rank: Number(m.querySelector('#ca-rank').value), points: Number(m.querySelector('#ca-pts').value) || 0, tags: m.querySelector('#ca-tags').value })
         m.remove(); toast('登録しました'); loadCatalog()
       } catch (e) { toast(errMsg(e), true) }
     }
