@@ -199,6 +199,8 @@
   async function renderSelect() {
     state.view = 'select'
     const o = state.current.oripa
+    // 番号選択中に演出動画を事前バッファ(抽選時の読み込み待ちを短縮)
+    VideoFX.preload().catch(() => {})
     const { from, to } = await fetchRange()
     const totalPages = Math.ceil(o.total_tickets / state.pageSize)
     let nums = []
@@ -453,12 +455,18 @@
       <div class="text-center"><i class="fas fa-circle-notch fa-spin text-5xl mb-4"></i><div class="text-2xl font-black">抽選中…</div></div></div>`
     // 演出動画オーバーレイ(z-index 95)はロック(z-index 94)より前面 → 動画上のタップ/スキップは有効
     // セッション内の最高ランクに応じた演出動画を1本再生(演出動画未登録ならスキップ)
+    let fx = null
     try {
-      await VideoFX.play({ bestRank: res.bestRank })
+      fx = await VideoFX.play({ bestRank: res.bestRank })
+    } catch (e) {
+      fx = { played: false, reason: 'exception' }
     } finally {
       unlockScreen()
       state.drawing = false
     }
+    // 再生した演出を記録(結果画面の「演出をもう一度」用)
+    res.fx = fx && fx.played ? { videoId: fx.video.id, usedRank: fx.usedRank } : { videoId: null, usedRank: null }
+    if (fx && !fx.played && fx.reason === 'all-failed') toast('演出動画を再生できませんでした(通信状況をご確認ください)', true)
     renderResult(res)
   }
 
@@ -484,20 +492,21 @@
     state.view = 'result'
     const wins = res.results.filter(r => r.kind === 'win')
     const best = res.bestRank
+    const canReplay = !!(res.fx && res.fx.videoId != null) || res.fx === undefined
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full flex flex-col bg-gradient-to-b from-white via-slate-50 to-white">
-        <header class="text-center py-5 border-b border-amber-300 bg-white">
-          <h1 class="text-4xl font-black" style="color:${wins.length ? dispC(best) : '#94a3b8'}">
-            ${wins.length ? `<i class="fas fa-crown mr-3"></i>おめでとうございます!あたり ${wins.length}枚!` : '残念…また挑戦してね!'}
-          </h1>
-          <p class="text-slate-400 mt-1">${esc(res.oripaName)}|${res.results.length}口 抽選結果</p>
+        <header class="flex items-center justify-between gap-4 px-6 py-4 border-b border-amber-300 bg-white pr-20">
+          <div class="min-w-0">
+            <h1 class="text-3xl md:text-4xl font-black truncate" style="color:${wins.length ? dispC(best) : '#94a3b8'}">
+              ${wins.length ? `<i class="fas fa-crown mr-3"></i>おめでとうございます!あたり ${wins.length}枚!` : '残念…また挑戦してね!'}
+            </h1>
+            <p class="text-slate-400 mt-1">${esc(res.oripaName)}|${res.results.length}口 抽選結果</p>
+          </div>
+          <button id="replay-btn" class="shrink-0 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black text-lg ${canReplay ? '' : 'opacity-40 pointer-events-none'}"><i class="fas fa-film mr-2"></i>演出をもう一度</button>
         </header>
         <main class="flex-1 overflow-y-auto nice-scroll p-6">
-          ${wins.length ? `<h2 class="text-xl font-black text-amber-600 mb-3"><i class="fas fa-star mr-2"></i>あたり</h2>
-            <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4 mb-8">${resultCardsHtml(wins)}</div>` : ''}
-          <h2 class="text-xl font-black text-slate-400 mb-3">全結果(${res.results.length}口)</h2>
-          <div class="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-9 gap-3">${resultCardsHtml(res.results)}</div>
+          <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(res.results)}</div>
         </main>
         <footer class="flex items-center justify-center gap-4 p-5 border-t border-slate-200 bg-white">
           <button id="again-btn" class="px-8 py-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-xl text-white btn-glow"><i class="fas fa-rotate mr-2"></i>同じオリパをもう一度</button>
@@ -507,6 +516,18 @@
     bindMute()
     document.getElementById('again-btn').onclick = () => { SFX.tap(); openDetail(state.current.oripa.id) }
     document.getElementById('home-btn').onclick = () => { SFX.tap(); renderList() }
+    const rb = document.getElementById('replay-btn')
+    rb.onclick = async () => {
+      if (rb.dataset.busy) return
+      rb.dataset.busy = '1'; SFX.tap()
+      lockScreen('演出を再生中…')
+      try {
+        // 抽選時に再生した同じ動画を再生。記録が無い(履歴から開いた等)場合は最高ランクに応じた動画
+        const fx = await VideoFX.play(res.fx && res.fx.videoId != null ? { videoId: res.fx.videoId, bestRank: res.fx.usedRank } : { bestRank: best })
+        if (!fx.played) toast(fx.reason === 'no-video' ? '演出動画が登録されていません' : '演出動画を再生できませんでした', true)
+        else if (!res.fx || res.fx.videoId == null) res.fx = { videoId: fx.video.id, usedRank: fx.usedRank }
+      } finally { unlockScreen(); delete rb.dataset.busy }
+    }
   }
 
   // ---------- 履歴 ----------
@@ -552,12 +573,13 @@
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full flex flex-col bg-slate-50">
-        <header class="flex items-center gap-4 px-6 py-4 border-b border-amber-300 bg-white">
+        <header class="flex items-center gap-4 px-6 py-4 border-b border-amber-300 bg-white pr-20">
           <button id="back-btn" class="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-arrow-left"></i></button>
-          <div>
-            <h1 class="text-2xl font-black">${esc(s.oripa_name)}</h1>
+          <div class="min-w-0 flex-1">
+            <h1 class="text-2xl font-black truncate">${esc(s.oripa_name)}</h1>
             <p class="text-sm text-slate-400">${new Date(s.created_at + 'Z').toLocaleString('ja-JP')}|${s.ticket_count}口|あたり${wins.length}枚</p>
           </div>
+          <button id="hist-replay-btn" class="shrink-0 px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black"><i class="fas fa-film mr-2"></i>演出を再生</button>
         </header>
         <main class="flex-1 overflow-y-auto nice-scroll p-6">
           <div class="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-9 gap-3">${resultCardsHtml(s.results)}</div>
@@ -565,6 +587,13 @@
       </div>`
     bindMute()
     document.getElementById('back-btn').onclick = () => { SFX.tap(); renderHistory() }
+    const hb = document.getElementById('hist-replay-btn')
+    hb.onclick = async () => {
+      if (hb.dataset.busy) return
+      hb.dataset.busy = '1'; SFX.tap(); lockScreen('演出を再生中…')
+      try { const fx = await VideoFX.play({ bestRank: s.best_rank }); if (!fx.played) toast('演出動画を再生できませんでした', true) }
+      finally { unlockScreen(); delete hb.dataset.busy }
+    }
   }
 
   // 初期表示

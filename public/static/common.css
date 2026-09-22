@@ -381,7 +381,8 @@ body.front-body input, body.front-body textarea { -webkit-user-select: text; use
 .vfx-overlay { position: fixed; inset: 0; z-index: 95; background: #000; display: flex; align-items: center; justify-content: center; animation: vfxIn .3s ease-out both; cursor: pointer; }
 .vfx-overlay.vfx-out { animation: vfxOut .38s ease-in forwards; pointer-events: none; }
 .vfx-video { width: 100%; height: 100%; object-fit: contain; background: #000; }
-.vfx-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.vfx-loading { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; pointer-events: none; }
+.vfx-loading-text { color: rgba(255,255,255,.8); font-weight: 800; font-size: 1rem; letter-spacing: .05em; }
 .vfx-loading.hidden { display: none; }
 @keyframes vfxSpin { to { transform: rotate(360deg); } }
 .vfx-spinner { width: 64px; height: 64px; border-radius: 50%; border: 6px solid rgba(255,255,255,.15); border-top-color: #fff; animation: vfxSpin .9s linear infinite; }
