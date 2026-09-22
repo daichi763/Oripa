@@ -10,7 +10,7 @@ app.use('/api/*', cors())
 // ---------- pages ----------
 app.get('/', (c) => c.html(frontPage))
 app.get('/admin', (c) => c.html(adminPage))
-app.get('/favicon.ico', (c) => c.redirect('/static/favicon.svg'))
+app.get('/favicon.ico', (c) => c.redirect('/static/logo.png'))
 
 const CHUNK = 20000
 const MAX_TOTAL = 100000

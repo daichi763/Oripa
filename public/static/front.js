@@ -53,8 +53,8 @@
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full flex flex-col bg-gradient-to-b from-white via-slate-50 to-white overflow-hidden">
-        <header class="flex items-center justify-between px-8 py-4 border-b border-amber-300 bg-white">
-          <h1 class="text-3xl font-black tracking-wider text-amber-600"><i class="fas fa-clover mr-3"></i>トレカカフェ クラブクラブ <span class="text-slate-800 text-2xl ml-2">オリパ抽選</span></h1>
+        <header class="flex items-center justify-between px-8 py-2 border-b border-amber-300 bg-white">
+          <h1 class="flex items-center gap-4 min-w-0"><img src="/static/logo.png" alt="トレカカフェ クラブクラブ" class="h-16 w-auto shrink-0"><span class="text-slate-800 text-2xl font-black tracking-wider">オリパ抽選</span></h1>
           <button id="history-btn" class="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 shadow-sm font-bold mr-16"><i class="fas fa-clock-rotate-left mr-2"></i>抽選履歴</button>
         </header>
         <main class="flex-1 overflow-y-auto nice-scroll p-8">

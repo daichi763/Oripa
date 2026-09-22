@@ -77,7 +77,7 @@
     app.innerHTML = `
       <div class="min-h-screen flex items-center justify-center bg-slate-900 p-4">
         <div class="bg-white rounded-2xl shadow-2xl p-10 w-[420px] max-w-full">
-          <h1 class="text-2xl font-black text-center mb-1"><i class="fas fa-clover text-emerald-600 mr-2"></i>クラブクラブ</h1>
+          <img src="/static/logo.png" alt="トレカカフェ クラブクラブ" class="h-24 w-auto mx-auto mb-2">
           <p class="text-center text-slate-500 mb-8">オリパ設定管理画面</p>
           <input id="login-pass" type="password" inputmode="numeric" placeholder="パスワード" class="w-full h-14 rounded-xl border-2 border-slate-300 text-center text-2xl tracking-[.4em] mb-4 focus:border-emerald-500 outline-none">
           <button id="login-btn" class="w-full py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-lg">ログイン</button>
@@ -103,7 +103,7 @@
       <div class="min-h-screen bg-slate-100">
         <header class="bg-slate-900 text-white sticky top-0 z-40">
           <div class="max-w-7xl mx-auto flex items-center justify-between px-6 py-3 flex-wrap gap-2">
-            <h1 class="font-black text-lg"><i class="fas fa-clover text-emerald-400 mr-2"></i>クラブクラブ 管理</h1>
+            <h1 class="flex items-center gap-3"><span class="bg-white rounded-lg px-2 py-1 flex items-center"><img src="/static/logo.png" alt="トレカカフェ クラブクラブ" class="h-9 w-auto"></span><span class="font-black text-lg">管理</span></h1>
             <nav class="flex gap-1">${tabs.map(([id, ic, label]) =>
               `<button class="nav-tab px-4 py-2 rounded-lg font-bold text-sm ${active === id ? 'bg-emerald-600' : 'hover:bg-slate-700'}" data-v="${id}"><i class="fas ${ic} mr-1"></i>${label}</button>`).join('')}
               <a href="/" target="_blank" class="px-4 py-2 rounded-lg font-bold text-sm bg-amber-500 text-slate-900 hover:bg-amber-400"><i class="fas fa-tv mr-1"></i>実施画面</a>
