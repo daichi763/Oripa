@@ -94,7 +94,6 @@
     state.view = 'detail'
     const { oripa: o, prizes, drawn_count } = state.current
     const remain = o.total_tickets - drawn_count
-    const wins = prizes.filter(p => Number(p.rank) >= 2)
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full relative overflow-hidden bg-white">
@@ -106,13 +105,8 @@
             <h1 class="text-4xl md:text-5xl font-black text-slate-900" style="text-shadow:0 1px 10px rgba(255,255,255,.95)">${esc(o.name)}</h1>
             <div class="flex items-center gap-6 mt-3 text-2xl font-bold">
               <span class="text-amber-600">¥${yen(o.price_per_ticket)}/口</span>
+              <span class="text-slate-600">合計 ${yen(o.total_tickets)}口</span>
               <span class="${remain < o.total_tickets * .1 ? 'text-red-500' : 'text-emerald-600'}">残り ${yen(remain)}口</span>
-            </div>
-            <div class="flex gap-2 mt-4 flex-wrap max-w-2xl">
-              ${wins.slice(0, 8).map(p => {
-                const cc = dispC(p.rank)
-                return `<span class="px-3 py-1.5 rounded-lg text-sm font-bold border-2 bg-white/90 shadow-sm" style="border-color:${cc};color:${cc}">${esc(p.name)}${p.points ? `<span class="text-xs opacity-70 ml-1">${Number(p.points).toLocaleString('ja-JP')}pt</span>` : ''} 残${p.quantity - p.drawn}</span>`
-              }).join('')}
             </div>
           </div>
           ${remain > 0 ? `<button id="buy-btn" class="btn-glow shrink-0 px-12 py-6 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-3xl font-black text-white">
@@ -487,7 +481,7 @@
         </div>
         <div class="p-2 text-center ${isWin ? 'bg-white' : 'bg-slate-50'}">
           <div class="text-sm font-bold truncate" style="color:${isWin ? dispC(r.rank) : '#94a3b8'}">${esc(r.name)}</div>
-          <div class="text-xs font-black ${isWin ? 'text-amber-600' : 'text-slate-400'}">${isWin ? '✨ あたり' : 'ハズレ'}${Number(r.points) > 0 ? `<span class="ml-1 ${ex ? 'text-emerald-600' : 'text-slate-400'}">${ptf(r.points)}pt${ex ? '' : '(交換不可)'}</span>` : ''}</div>
+          ${Number(r.points) > 0 ? `<div class="text-xs font-black ${ex ? 'text-emerald-600' : 'text-slate-400'}">${ptf(r.points)}pt${ex ? '' : '(交換不可)'}</div>` : ''}
         </div>
       </div>`
     }).join('')
