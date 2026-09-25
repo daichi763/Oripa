@@ -97,14 +97,13 @@
     const remain = o.total_tickets - drawn_count
     app.innerHTML = `
       ${muteBtn()}
-      <div class="w-full h-full relative overflow-hidden bg-white">
+      <div class="w-full h-full relative overflow-hidden bg-black">
         <div class="absolute inset-0">${thumbHtml(o)}</div>
-        <div class="absolute inset-0 bg-gradient-to-t from-white via-white/40 to-white/10"></div>
-        <button id="back-btn" class="absolute top-4 left-4 z-20 px-5 py-2.5 rounded-xl bg-white/90 hover:bg-white border border-slate-300 text-slate-700 shadow font-bold"><i class="fas fa-arrow-left mr-2"></i>一覧へ</button>
-        <div class="absolute inset-x-0 bottom-0 z-10 p-8 flex items-end justify-between gap-8">
+        <button id="back-btn" class="absolute top-4 left-4 z-20 px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 shadow font-bold"><i class="fas fa-arrow-left mr-2"></i>一覧へ</button>
+        <div class="absolute inset-x-0 bottom-0 z-10 px-8 py-5 flex items-end justify-between gap-8 bg-white border-t-4 border-amber-400 shadow-[0_-6px_20px_rgba(0,0,0,.25)]">
           <div class="min-w-0">
-            <h1 class="text-4xl md:text-5xl font-black text-slate-900" style="text-shadow:0 1px 10px rgba(255,255,255,.95)">${esc(o.name)}</h1>
-            <div class="flex items-center gap-6 mt-3 text-2xl font-bold">
+            <h1 class="text-4xl md:text-5xl font-black text-slate-900 truncate">${esc(o.name)}</h1>
+            <div class="flex items-center gap-6 mt-2 text-2xl font-bold">
               <span class="text-amber-600">¥${yen(o.price_per_ticket)}/口</span>
               <span class="text-slate-600">合計 ${yen(o.total_tickets)}口</span>
               <span class="${remain < o.total_tickets * .1 ? 'text-red-500' : 'text-emerald-600'}">残り ${yen(remain)}口</span>
