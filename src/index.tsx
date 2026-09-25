@@ -484,6 +484,35 @@ const safeExt = (name: string) => {
   return m ? m[1].toLowerCase() : 'mp4'
 }
 
+// ---------- 画像(サムネイル・景品画像)を R2 に保存 ----------
+const IMG_MAX_SIZE = 15 * 1024 * 1024
+const IMG_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
+app.post('/api/admin/images', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const ct = (c.req.header('content-type') || '').split(';')[0].trim()
+  const ext = IMG_TYPES[ct]
+  if (!ext) return c.json({ error: '画像形式は JPEG/PNG/WebP のみ対応です' }, 400)
+  const body = await c.req.arrayBuffer()
+  if (body.byteLength === 0) return c.json({ error: '画像が空です' }, 400)
+  if (body.byteLength > IMG_MAX_SIZE) return c.json({ error: '画像は15MB以下にしてください' }, 400)
+  const key = `img/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`
+  await c.env.R2.put(key, body, { httpMetadata: { contentType: ct, cacheControl: 'public, max-age=31536000, immutable' } })
+  return c.json({ url: `/api/img/${key.slice(4)}` })
+})
+app.get('/api/img/:name', async (c) => {
+  const name = c.req.param('name')
+  if (!/^[a-z0-9-]+\.(jpg|png|webp)$/i.test(name)) return c.notFound()
+  const obj = await c.env.R2.get(`img/${name}`)
+  if (!obj) return c.notFound()
+  return new Response(obj.body, {
+    headers: {
+      'Content-Type': obj.httpMetadata?.contentType || 'image/jpeg',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'ETag': obj.httpEtag
+    }
+  })
+})
+
 // 公開: 有効な動画一覧(フロントが演出選択に使用)
 app.get('/api/fx/videos', async (c) => {
   const rs = await c.env.DB.prepare('SELECT id,rank,title,content_type,size,duration,poster FROM fx_videos WHERE enabled=1 ORDER BY rank, sort_order, id').all()

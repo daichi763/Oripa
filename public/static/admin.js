@@ -53,23 +53,46 @@
   }
   const errMsg = e => e.response?.data?.error || 'エラーが発生しました'
 
-  // 画像 → リサイズしてdataURL化
-  function fileToDataUrl(file, maxW = 1000) {
+  // 画像 → 高画質でリサイズ → R2 にアップロードして URL を返す
+  // maxW: 長辺の上限px(サムネ 2560 / 景品 1200)。quality: JPEG品質。PNG/WebP は形式を維持(透過保持)
+  function loadImage(file) {
     return new Promise((res, rej) => {
       const img = new Image()
       const url = URL.createObjectURL(file)
-      img.onload = () => {
-        const scale = Math.min(1, maxW / img.width)
-        const cv = document.createElement('canvas')
-        cv.width = Math.round(img.width * scale)
-        cv.height = Math.round(img.height * scale)
-        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height)
-        URL.revokeObjectURL(url)
-        res(cv.toDataURL('image/jpeg', 0.82))
-      }
-      img.onerror = rej
+      img.onload = () => { URL.revokeObjectURL(url); res(img) }
+      img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('画像を読み込めませんでした')) }
       img.src = url
     })
+  }
+  async function fileToDataUrl(file, maxW = 1000, quality = 0.92) {
+    if (!file) throw new Error('ファイルがありません')
+    const img = await loadImage(file)
+    const long = Math.max(img.naturalWidth, img.naturalHeight)
+    const keepType = file.type === 'image/png' || file.type === 'image/webp'
+    let blob
+    if (long <= maxW && file.size <= 4 * 1024 * 1024 && (keepType || file.type === 'image/jpeg')) {
+      // 十分小さい場合は再圧縮せず原本をそのまま(画質劣化ゼロ)
+      blob = file
+    } else {
+      // 段階的に縮小して高品質なリサイズにする
+      const scale = Math.min(1, maxW / long)
+      let w = img.naturalWidth, h = img.naturalHeight
+      let src = img
+      const tw = Math.round(w * scale), th = Math.round(h * scale)
+      while (w / 2 > tw) {
+        const cv = document.createElement('canvas'); cv.width = Math.round(w / 2); cv.height = Math.round(h / 2)
+        const ctx = cv.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(src, 0, 0, cv.width, cv.height); src = cv; w = cv.width; h = cv.height
+      }
+      const cv = document.createElement('canvas'); cv.width = tw; cv.height = th
+      const ctx = cv.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(src, 0, 0, tw, th)
+      const type = keepType ? file.type : 'image/jpeg'
+      blob = await new Promise(r => cv.toBlob(r, type, quality))
+      if (!blob) throw new Error('画像の変換に失敗しました')
+    }
+    const { data } = await api.post('/api/admin/images', blob, { headers: { 'Content-Type': blob.type }, timeout: 60000 })
+    return data.url
   }
 
   // ---------- ログイン ----------
@@ -388,7 +411,7 @@
     const loImg = document.getElementById('lo-img')
     if (loImg) loImg.onchange = async e => {
       if (!e.target.files[0]) return
-      state.current.last_one_image = await fileToDataUrl(e.target.files[0], 700)
+      try { state.current.last_one_image = await fileToDataUrl(e.target.files[0], 1200) } catch (err) { return toast(errMsg(err), true) }
       document.getElementById('lo-img-view').outerHTML = `<img id="lo-img-view" src="${state.current.last_one_image}" class="w-full h-full object-cover">`
     }
     // 再描画前に未保存の基本入力をstateに退避
@@ -401,7 +424,8 @@
     // サムネアップロード
     document.getElementById('o-thumb').onchange = async e => {
       if (!e.target.files[0]) return
-      state.current.thumbnail = await fileToDataUrl(e.target.files[0], 1280)
+      toast('画像をアップロード中…')
+      try { state.current.thumbnail = await fileToDataUrl(e.target.files[0], 2560, 0.92) } catch (err) { return toast(errMsg(err), true) }
       const v = document.getElementById('thumb-view')
       v.outerHTML = `<img id="thumb-view" src="${state.current.thumbnail}" class="w-full h-full object-cover">`
     }
@@ -463,7 +487,7 @@
         const img = row.querySelector('.p-img')
         if (img) img.onchange = async e => {
           if (!e.target.files[0]) return
-          p.image = await fileToDataUrl(e.target.files[0], 700)
+          try { p.image = await fileToDataUrl(e.target.files[0], 1200) } catch (err) { return toast(errMsg(err), true) }
           renderEditor()
         }
         const del = row.querySelector('.p-del')
@@ -739,7 +763,8 @@
     document.getElementById('cat-add').onclick = () => catalogAddModal()
     app.querySelectorAll('.cat-img').forEach(inp => inp.onchange = async e => {
       if (!e.target.files[0]) return
-      const image = await fileToDataUrl(e.target.files[0], 700)
+      let image
+      try { image = await fileToDataUrl(e.target.files[0], 1200) } catch (err) { return toast(errMsg(err), true) }
       await api.put(`/api/admin/catalog/${inp.dataset.id}`, { image })
       loadCatalog()
     })
@@ -803,7 +828,7 @@
     document.body.appendChild(m)
     const onImg = async e => {
       if (!e.target.files[0]) return
-      image = await fileToDataUrl(e.target.files[0], 700)
+      try { image = await fileToDataUrl(e.target.files[0], 1200) } catch (err) { return toast(errMsg(err), true) }
       m.querySelector('#ca-imgbox').innerHTML = `<img src="${image}" class="w-full h-full object-cover"><input id="ca-img" type="file" accept="image/*" class="hidden">`
       m.querySelector('#ca-img').onchange = onImg
     }

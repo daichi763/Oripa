@@ -45,7 +45,7 @@
   - **確実に再生する仕組み(v9)**: 一覧取得リトライ(3回)/再生エラー時の再接続(3回)/同ランク・下位ランクの別動画へ切替(最大4本)/読み込み待ち上限45秒/再生中停止の監視&復帰/番号選択中の事前バッファリング
   - **結果画面「演出をもう一度」**: 抽選時に再生した同じ動画を再再生(履歴詳細からも「演出を再生」可)
   - 結果画面はあたり/ハズレを分けず**全結果のみ**を表示(カード内の「あたり/ハズレ」文言なし・枠色とランクバッジのみで区別)
-- オリパ詳細画面はサムネイルを透過なしでフル表示し、下部の白い帯にオリパ名・1口単価・合計口数・残り口数のみ表示(景品チップは非表示)
+- オリパ詳細画面はサムネイルを透過なしでフル表示し、その上にオリパ名・1口単価・合計口数・残り口数・購入ボタンを直接配置(帯なし・文字は縁取り+影で可読性確保。景品チップは非表示)
 - **残り分ランダムの連打防止(v11)**: 押した瞬間にボタン・番号グリッドをロックし、番号が選ばれたら解除(選択後は再選択・解除可)。ボタン文字は白
 - **ポイント交換チェック(v10)**: ラストワン賞も交換可なら選択対象に含まれる。: 結果画面・履歴詳細で、交換可の景品カードをタップしてチェック → 画面下部バーに**選択数と合計pt**をリアルタイム表示。「まとめてチェック」で全交換可景品を一括選択/「すべて解除」で解除
 - UI効果音(タップ・選択・OK・エラー)は維持。ポーカー用効果音は削除
@@ -69,7 +69,8 @@
 - 配信は `Range` リクエスト対応(シーク・プリロード可)、`Cache-Control: immutable`
 
 ## データ構成
-- **ストレージ**: Cloudflare D1(SQLite)+ **Cloudflare R2**(動画実体)
+- **ストレージ**: Cloudflare D1(SQLite)+ **Cloudflare R2**(動画実体・**画像実体**)
+- **画像(v12)**: サムネ・景品・ラストワン画像は管理画面で高画質リサイズ(サムネ長辺2560px / 景品1200px、JPEG品質0.92、小さい原本は無変換)→ `POST /api/admin/images` で R2 に保存し、`/api/img/{name}` のURLをDBに保持(以前のdataURL方式の画像もそのまま表示可)
 - **主要テーブル**:
   - `oripas` / `oripa_prizes` / `catalog_items` / `ticket_chunks` / `drawn_numbers` / `draw_sessions` / `settings`(従来通り)
   - `catalog_items.points` / `oripa_prizes.points`(v8追加)— 景品ポイント(1pt=1円換算)
@@ -77,7 +78,7 @@
   - `catalog_items.exchangeable` / `oripa_prizes.exchangeable`(v10追加・migration 0005)— ポイント交換可否(1=可/0=不可)
   - `oripas.last_one_enabled / last_one_name / last_one_image / last_one_points / last_one_exchangeable / last_one_session_id`、`draw_sessions.last_one`(v11追加・migration 0006)— ラストワン賞設定と付与記録
   - `fx_videos`(新規) — 演出動画メタ(rank / title / r2_key / content_type / size / duration / poster / enabled / sort_order)
-- **R2キー**: `fx/rank{N}/{timestamp}-{rand}.{ext}`
+- **R2キー**: 動画 `fx/rank{N}/{timestamp}-{rand}.{ext}` / 画像 `img/{timestamp}-{rand}.{jpg|png|webp}`
 
 ## 主要APIエンドポイント
 | パス | 説明 |
@@ -89,6 +90,8 @@
 | **`POST /api/admin/oripas/:id/duplicate`** | オリパ複製 `{name?}` → `{id}`(下書き) |
 | `GET /api/oripas` / `/api/oripas/:id` / `/range` / `/random` / `POST /draw` | 実施画面用。`draw` の応答に `lastOne`(付与時のみ) |
 | `GET /api/sessions` / `/api/sessions/:id` | 履歴 |
+| **`POST /api/admin/images`** | 画像アップロード(body=バイナリ, Content-Type: image/jpeg|png|webp, 15MBまで)→ `{url}` |
+| **`GET /api/img/:name`** | 画像配信(immutableキャッシュ) |
 | **`GET /api/fx/videos`** | 有効な演出動画一覧(公開) |
 | **`GET /api/fx/videos/:id/stream`** | 動画配信(Range対応) |
 | **`GET /api/admin/fx/videos`** | 全動画一覧(管理) |
