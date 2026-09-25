@@ -470,22 +470,74 @@
     renderResult(res)
   }
 
-  function resultCardsHtml(results) {
+  const ptf = n => Number(n || 0).toLocaleString('ja-JP')
+  const isExch = r => (r.exchangeable === undefined || r.exchangeable === null ? true : !!Number(r.exchangeable)) && Number(r.points) > 0
+  function resultCardsHtml(results, { selectable = false, selected = new Set() } = {}) {
     return results.map((r, i) => {
       const C = VideoFX.COLORS[r.kind === 'win' ? r.rank : 0]
       const isWin = r.kind === 'win'
-      return `<div class="rounded-xl overflow-hidden border-2 bg-white ${isWin ? 'shadow-md' : 'opacity-75'}" style="border-color:${isWin ? dispC(r.rank) : '#cbd5e1'};animation:bannerPop .5s ${i * 0.08}s both">
+      const ex = isExch(r)
+      const sel = selectable && ex && selected.has(i)
+      return `<div class="result-card relative rounded-xl overflow-hidden border-2 bg-white ${isWin ? 'shadow-md' : 'opacity-80'} ${selectable && ex ? 'cursor-pointer select-none' : ''} ${sel ? 'ring-4 ring-emerald-400 border-emerald-500' : ''}" data-i="${i}" data-ex="${ex ? 1 : 0}" style="border-color:${sel ? '#10b981' : (isWin ? dispC(r.rank) : '#cbd5e1')};animation:bannerPop .5s ${i * 0.08}s both">
         <div class="aspect-square bg-slate-100 relative">
           ${r.image ? `<img src="${r.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-5xl">${isWin ? '🎁' : '💧'}</div>`}
           <span class="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-black/60 text-white text-xs font-bold">No.${r.number}</span>
           ${isWin ? `<span class="absolute top-1.5 right-1.5 px-2 py-0.5 rounded text-xs font-black" style="background:${dispC(r.rank)};color:#fff">${C.label}</span>` : ''}
+          ${selectable && ex ? `<span class="exch-check absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center text-base shadow ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}"><i class="fas fa-check"></i></span>` : ''}
         </div>
         <div class="p-2 text-center ${isWin ? 'bg-white' : 'bg-slate-50'}">
           <div class="text-sm font-bold truncate" style="color:${isWin ? dispC(r.rank) : '#94a3b8'}">${esc(r.name)}</div>
-          <div class="text-xs font-black ${isWin ? 'text-amber-600' : 'text-slate-400'}">${isWin ? '✨ あたり' : 'ハズレ'}</div>
+          <div class="text-xs font-black ${isWin ? 'text-amber-600' : 'text-slate-400'}">${isWin ? '✨ あたり' : 'ハズレ'}${Number(r.points) > 0 ? `<span class="ml-1 ${ex ? 'text-emerald-600' : 'text-slate-400'}">${ptf(r.points)}pt${ex ? '' : '(交換不可)'}</span>` : ''}</div>
         </div>
       </div>`
     }).join('')
+  }
+  // ポイント交換の選択バー(結果画面/履歴詳細 共通)
+  function exchangeBarHtml(results, selected) {
+    const exIdx = results.map((r, i) => isExch(r) ? i : -1).filter(i => i >= 0)
+    if (exIdx.length === 0) return ''
+    const total = exIdx.filter(i => selected.has(i)).reduce((a, i) => a + Number(results[i].points || 0), 0)
+    const allSel = exIdx.every(i => selected.has(i))
+    return `<div id="exch-bar" class="flex items-center justify-between gap-4 px-6 py-3 bg-emerald-50 border-b border-emerald-200 flex-wrap">
+      <div class="flex items-center gap-3 flex-wrap">
+        <span class="font-black text-emerald-800"><i class="fas fa-right-left mr-2"></i>ポイント交換</span>
+        <span class="text-sm text-emerald-700">交換する景品をタップして選択(交換可 ${exIdx.length}枚)</span>
+        <button id="exch-all" class="px-4 py-2 rounded-lg bg-white border border-emerald-400 text-emerald-700 font-bold text-sm">${allSel ? '<i class="fas fa-square mr-1"></i>すべて解除' : '<i class="fas fa-check-double mr-1"></i>まとめてチェック'}</button>
+      </div>
+      <div class="text-right">
+        <span class="text-sm text-emerald-700 font-bold mr-2">選択 <span id="exch-count">${exIdx.filter(i => selected.has(i)).length}</span>枚 / 合計</span>
+        <span id="exch-total" class="text-3xl font-black text-emerald-700">${ptf(total)}</span><span class="text-emerald-700 font-bold ml-1">pt</span>
+      </div>
+    </div>`
+  }
+  // 再描画せずに選択状態・合計をその場で更新(アニメーション再発火を防ぐ)
+  function updateExchangeUI(results, selected) {
+    const exIdx = results.map((r, i) => isExch(r) ? i : -1).filter(i => i >= 0)
+    app.querySelectorAll('.result-card[data-ex="1"]').forEach(card => {
+      const i = Number(card.dataset.i); const sel = selected.has(i); const r = results[i]
+      card.classList.toggle('ring-4', sel); card.classList.toggle('ring-emerald-400', sel); card.classList.toggle('border-emerald-500', sel)
+      card.style.borderColor = sel ? '#10b981' : (r.kind === 'win' ? dispC(r.rank) : '#cbd5e1')
+      const chk = card.querySelector('.exch-check')
+      if (chk) chk.className = `exch-check absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center text-base shadow ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}`
+    })
+    const total = exIdx.filter(i => selected.has(i)).reduce((a, i) => a + Number(results[i].points || 0), 0)
+    const cnt = document.getElementById('exch-count'); if (cnt) cnt.textContent = exIdx.filter(i => selected.has(i)).length
+    const tot = document.getElementById('exch-total'); if (tot) { tot.textContent = ptf(total); tot.classList.remove('pop'); void tot.offsetWidth; tot.classList.add('pop') }
+    const all = document.getElementById('exch-all'); if (all) all.innerHTML = exIdx.every(i => selected.has(i)) ? '<i class="fas fa-square mr-1"></i>すべて解除' : '<i class="fas fa-check-double mr-1"></i>まとめてチェック'
+  }
+  function bindExchange(results, selected) {
+    app.querySelectorAll('.result-card[data-ex="1"]').forEach(card => card.onclick = () => {
+      const i = Number(card.dataset.i)
+      selected.has(i) ? selected.delete(i) : selected.add(i)
+      SFX.select(); updateExchangeUI(results, selected)
+    })
+    const all = document.getElementById('exch-all')
+    if (all) all.onclick = () => {
+      const exIdx = results.map((r, i) => isExch(r) ? i : -1).filter(i => i >= 0)
+      const allSel = exIdx.every(i => selected.has(i))
+      exIdx.forEach(i => allSel ? selected.delete(i) : selected.add(i))
+      SFX.ok(); updateExchangeUI(results, selected)
+    }
   }
 
   function renderResult(res) {
@@ -505,8 +557,9 @@
           </div>
           <button id="replay-btn" class="shrink-0 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black text-lg ${canReplay ? '' : 'opacity-40 pointer-events-none'}"><i class="fas fa-film mr-2"></i>演出をもう一度</button>
         </header>
-        <main class="flex-1 overflow-y-auto nice-scroll p-6">
-          <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(res.results)}</div>
+        ${exchangeBarHtml(res.results, res._exch || (res._exch = new Set()))}
+        <main id="result-main" class="flex-1 overflow-y-auto nice-scroll p-6">
+          <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(res.results, { selectable: true, selected: res._exch })}</div>
         </main>
         <footer class="flex items-center justify-center gap-4 p-5 border-t border-slate-200 bg-white">
           <button id="again-btn" class="px-8 py-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-xl text-white btn-glow"><i class="fas fa-rotate mr-2"></i>同じオリパをもう一度</button>
@@ -514,6 +567,7 @@
         </footer>
       </div>`
     bindMute()
+    bindExchange(res.results, res._exch)
     document.getElementById('again-btn').onclick = () => { SFX.tap(); openDetail(state.current.oripa.id) }
     document.getElementById('home-btn').onclick = () => { SFX.tap(); renderList() }
     const rb = document.getElementById('replay-btn')
@@ -581,11 +635,13 @@
           </div>
           <button id="hist-replay-btn" class="shrink-0 px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black"><i class="fas fa-film mr-2"></i>演出を再生</button>
         </header>
-        <main class="flex-1 overflow-y-auto nice-scroll p-6">
-          <div class="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-9 gap-3">${resultCardsHtml(s.results)}</div>
+        ${exchangeBarHtml(s.results, s._exch || (s._exch = new Set()))}
+        <main id="result-main" class="flex-1 overflow-y-auto nice-scroll p-6">
+          <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(s.results, { selectable: true, selected: s._exch })}</div>
         </main>
       </div>`
     bindMute()
+    bindExchange(s.results, s._exch)
     document.getElementById('back-btn').onclick = () => { SFX.tap(); renderHistory() }
     const hb = document.getElementById('hist-replay-btn')
     hb.onclick = async () => {

@@ -156,8 +156,9 @@
               <div class="h-2 rounded-full bg-slate-200 mt-1.5 overflow-hidden"><div class="h-full bg-emerald-500" style="width:${o.total_tickets ? (o.drawn_count / o.total_tickets * 100) : 0}%"></div></div>
               <div class="flex gap-2 mt-4 flex-wrap">
                 <button class="edit-btn flex-1 px-3 py-2 rounded-lg bg-slate-800 text-white text-sm font-bold" data-id="${o.id}"><i class="fas fa-pen mr-1"></i>${o.status === 'draft' ? '編集' : '詳細・番号確認'}</button>
-                ${o.status === 'published' ? `<button class="st-btn px-3 py-2 rounded-lg bg-amber-500 text-white text-sm font-bold" data-id="${o.id}" data-st="hidden">非公開に</button>` : ''}
-                ${o.status === 'hidden' ? `<button class="st-btn px-3 py-2 rounded-lg bg-emerald-600 text-white text-sm font-bold" data-id="${o.id}" data-st="published">公開する</button>` : ''}
+                ${o.status === 'published' ? `<button class="st-btn px-3 py-2 rounded-lg bg-amber-500 text-white text-sm font-bold" data-id="${o.id}" data-st="hidden">非公開</button>` : ''}
+                ${o.status === 'hidden' ? `<button class="st-btn px-3 py-2 rounded-lg bg-emerald-600 text-white text-sm font-bold" data-id="${o.id}" data-st="published">公開</button>` : ''}
+                <button class="dup-btn px-3 py-2 rounded-lg bg-indigo-100 text-indigo-700 text-sm font-bold" data-id="${o.id}" title="このオリパを複製(下書きとして作成)"><i class="fas fa-clone mr-1"></i>複製</button>
                 <button class="del-btn px-3 py-2 rounded-lg bg-red-100 text-red-600 text-sm font-bold" data-id="${o.id}"><i class="fas fa-trash"></i></button>
               </div>
             </div>
@@ -169,6 +170,17 @@
     app.querySelectorAll('.edit-btn').forEach(b => b.onclick = () => openEditor(Number(b.dataset.id)))
     app.querySelectorAll('.st-btn').forEach(b => b.onclick = async () => {
       try { await api.post(`/api/admin/oripas/${b.dataset.id}/status`, { status: b.dataset.st }); toast('ステータスを変更しました'); loadList() } catch (e) { toast(errMsg(e), true) }
+    })
+    app.querySelectorAll('.dup-btn').forEach(b => b.onclick = async () => {
+      const src = state.oripas.find(x => x.id === Number(b.dataset.id))
+      const name = prompt('複製後のオリパ名を入力してください', `${src?.name || ''} のコピー`)
+      if (name === null) return
+      try {
+        const { data } = await api.post(`/api/admin/oripas/${b.dataset.id}/duplicate`, { name: name.trim() || undefined })
+        toast('複製しました(下書き)。内容を確認して公開してください')
+        const { data: l } = await api.get('/api/admin/oripas'); state.oripas = l.oripas
+        openEditor(data.id)
+      } catch (e) { toast(errMsg(e), true) }
     })
     app.querySelectorAll('.del-btn').forEach(b => b.onclick = async () => {
       if (!confirm('このオリパを完全に削除しますか?(抽選データも消えます)')) return
@@ -183,7 +195,7 @@
       const o = state.oripas.find(x => x.id === id)
       const { data } = await api.get(`/api/admin/oripas/${id}/prizes`)
       state.current = { ...o }
-      state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: rankOf(p.rank), quantity: p.quantity, drawn: p.drawn, points: p.points || 0, tags: p.tags || '' }))
+      state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: rankOf(p.rank), quantity: p.quantity, drawn: p.drawn, points: p.points || 0, tags: p.tags || '', exchangeable: p.exchangeable ?? 1 }))
     } else {
       state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0 }
       state.prizes = []
@@ -199,40 +211,45 @@
     const isWin = isWinRank(p.rank)
     const c = rankColor(p.rank)
     const subtotal = (Number(p.points) || 0) * (Number(p.quantity) || 0)
-    return `<div class="prize-row flex items-center gap-2 p-2.5 rounded-xl border bg-white ${isWin ? 'border-amber-200' : 'border-slate-200'}" data-i="${i}" draggable="${editable ? 'true' : 'false'}" style="border-left:5px solid ${c}">
-      ${editable ? `<div class="drag-handle shrink-0 w-7 h-14 flex flex-col items-center justify-center text-slate-300 hover:text-slate-500 cursor-grab select-none" title="ドラッグで並び替え"><i class="fas fa-grip-vertical"></i></div>
-      <div class="flex flex-col shrink-0 gap-0.5">
-        <button class="p-up w-7 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs ${i === 0 ? 'opacity-30 pointer-events-none' : ''}" title="上へ"><i class="fas fa-chevron-up"></i></button>
-        <button class="p-down w-7 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs ${i === state.prizes.length - 1 ? 'opacity-30 pointer-events-none' : ''}" title="下へ"><i class="fas fa-chevron-down"></i></button>
-      </div>` : `<span class="shrink-0 w-7 text-center text-xs text-slate-400 font-bold">${i + 1}</span>`}
-      <div class="w-14 h-14 rounded-lg bg-slate-100 border overflow-hidden shrink-0 relative">
-        ${p.image ? `<img src="${p.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`}
-        ${editable ? `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex items-end justify-center"><input type="file" accept="image/*" class="p-img hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center">画像</span></label>` : ''}
+    const ex = p.exchangeable === undefined || p.exchangeable === null ? true : !!Number(p.exchangeable)
+    // 1行目: [並替] [画像] [景品名 ...........] [演出] [pt] [口数] [小計]   / 2行目: [タグ] [交換可否] [操作]
+    return `<div class="prize-row rounded-xl border bg-white ${isWin ? 'border-amber-200' : 'border-slate-200'} p-2.5" data-i="${i}" draggable="${editable ? 'true' : 'false'}" style="border-left:5px solid ${c}">
+      <div class="flex items-center gap-2 min-w-0">
+        ${editable ? `<div class="drag-handle shrink-0 w-6 h-12 flex items-center justify-center text-slate-300 hover:text-slate-500 cursor-grab select-none" title="ドラッグで並び替え"><i class="fas fa-grip-vertical"></i></div>
+        <div class="flex flex-col shrink-0 gap-0.5">
+          <button class="p-up w-6 h-5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] ${i === 0 ? 'opacity-30 pointer-events-none' : ''}" title="上へ"><i class="fas fa-chevron-up"></i></button>
+          <button class="p-down w-6 h-5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] ${i === state.prizes.length - 1 ? 'opacity-30 pointer-events-none' : ''}" title="下へ"><i class="fas fa-chevron-down"></i></button>
+        </div>` : `<span class="shrink-0 w-6 text-center text-xs text-slate-400 font-bold">${i + 1}</span>`}
+        <div class="w-12 h-12 rounded-lg bg-slate-100 border overflow-hidden shrink-0 relative">
+          ${p.image ? `<img src="${p.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`}
+          ${editable ? `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex items-end justify-center"><input type="file" accept="image/*" class="p-img hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center">画像</span></label>` : ''}
+        </div>
+        <input type="text" class="p-name flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 font-bold" value="${esc(p.name)}" placeholder="景品名" ${editable ? '' : 'disabled'}>
+        ${rankSelect('p-rank shrink-0 w-[126px] px-1.5 py-2 rounded-lg border border-slate-300 font-bold text-sm', p.rank, editable ? `style="color:${c}"` : `disabled style="color:${c}"`)}
+        <div class="flex items-center border border-slate-300 rounded-lg overflow-hidden shrink-0 w-[112px]" title="ポイント(1pt=1円換算)">
+          <input type="number" min="0" class="p-pts flex-1 min-w-0 px-2 py-2 text-right font-bold outline-none" value="${p.points || 0}" ${editable ? '' : 'disabled'}>
+          <span class="text-[11px] text-slate-500 font-bold px-1.5 bg-slate-50 border-l self-stretch flex items-center">pt</span>
+        </div>
+        <div class="flex items-center border border-slate-300 rounded-lg overflow-hidden shrink-0 w-[96px]">
+          <input type="number" min="0" class="p-qty flex-1 min-w-0 px-2 py-2 text-right font-bold outline-none" value="${p.quantity}" ${editable ? '' : 'disabled'}>
+          <span class="text-[11px] text-slate-500 font-bold px-1.5 bg-slate-50 border-l self-stretch flex items-center">口</span>
+        </div>
+        <div class="shrink-0 w-[104px] text-right leading-tight">
+          <div class="p-sub text-sm font-black text-slate-700">${pt(subtotal)}<span class="text-[10px] text-slate-400">pt</span></div>
+          <div class="p-rate text-[10px] text-slate-400">${total ? pct(Number(p.quantity) || 0, total).toFixed(2) + '%' : ''}${!editable && p.drawn !== undefined ? ` <span class="font-bold ${p.quantity - p.drawn === 0 ? 'text-red-500' : 'text-emerald-600'}">残${p.quantity - p.drawn}</span>` : ''}</div>
+        </div>
       </div>
-      <div class="flex-1 min-w-[160px] flex flex-col gap-1">
-        <input type="text" class="p-name w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold" value="${esc(p.name)}" placeholder="景品名" ${editable ? '' : 'disabled'}>
-        ${editable ? `<input type="text" class="p-tags w-full px-2 py-1 rounded-md border border-slate-200 text-[11px] text-slate-600" value="${esc(tagList(p.tags).join(', '))}" placeholder="タグ(カンマ区切り 例: ポケカ, SAR)">` : `<div class="flex flex-wrap gap-1">${tagsHtml(p.tags)}</div>`}
+      <div class="flex items-center gap-2 mt-1.5 ${editable ? 'pl-[68px]' : 'pl-[80px]'} min-w-0">
+        ${editable ? `<input type="text" class="p-tags flex-1 min-w-0 px-2 py-1 rounded-md border border-slate-200 text-[11px] text-slate-600" value="${esc(tagList(p.tags).join(', '))}" placeholder="タグ(カンマ区切り 例: ポケカ, SAR)">` : `<div class="flex-1 min-w-0 flex flex-wrap gap-1">${tagsHtml(p.tags)}</div>`}
+        <label class="p-ex-label shrink-0 flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-bold cursor-pointer select-none ${ex ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-slate-100 border-slate-200 text-slate-400'}" title="ポイント交換の可否">
+          <input type="checkbox" class="p-ex accent-emerald-600" ${ex ? 'checked' : ''} ${editable ? '' : 'disabled'}><i class="fas fa-right-left"></i>${ex ? 'ポイント交換可' : 'ポイント交換不可'}
+        </label>
+        ${editable ? `<div class="flex gap-1 shrink-0">
+          <button class="p-save w-8 h-7 rounded-md bg-indigo-100 text-indigo-600 text-xs font-bold" title="景品リストに保存"><i class="fas fa-bookmark"></i></button>
+          <button class="p-dup w-8 h-7 rounded-md bg-slate-100 text-slate-600 text-xs font-bold" title="複製"><i class="fas fa-clone"></i></button>
+          <button class="p-del w-8 h-7 rounded-md bg-red-100 text-red-600 text-xs font-bold" title="削除"><i class="fas fa-trash"></i></button>
+        </div>` : ''}
       </div>
-      ${rankSelect('p-rank px-2 py-2 rounded-lg border border-slate-300 font-bold shrink-0 text-sm', p.rank, editable ? `style="color:${c}"` : `disabled style="color:${c}"`)}
-      <label class="flex items-center gap-1 shrink-0" title="ポイント(1pt=1円換算)">
-        <input type="number" min="0" class="p-pts w-[88px] px-2 py-2 rounded-lg border border-slate-300 text-right font-bold" value="${p.points || 0}" ${editable ? '' : 'disabled'}>
-        <span class="text-xs text-slate-500">pt</span>
-      </label>
-      <label class="flex items-center gap-1 shrink-0">
-        <input type="number" min="0" class="p-qty w-20 px-2 py-2 rounded-lg border border-slate-300 text-right font-bold" value="${p.quantity}" ${editable ? '' : 'disabled'}>
-        <span class="text-xs text-slate-500">口</span>
-      </label>
-      <div class="shrink-0 w-28 text-right leading-tight">
-        <div class="text-xs text-slate-400">小計</div>
-        <div class="p-sub text-sm font-black text-slate-700">${pt(subtotal)}pt</div>
-        <div class="p-rate text-[10px] text-slate-400">${total ? pct(Number(p.quantity) || 0, total).toFixed(2) + '%' : ''}</div>
-      </div>
-      ${!editable && p.drawn !== undefined ? `<span class="text-xs font-bold shrink-0 w-12 text-right ${p.quantity - p.drawn === 0 ? 'text-red-500' : 'text-emerald-600'}">残${p.quantity - p.drawn}</span>` : ''}
-      ${editable ? `<div class="flex gap-1 shrink-0">
-        <button class="p-save px-2 py-2 rounded-lg bg-indigo-100 text-indigo-600 text-xs font-bold" title="景品リストに保存"><i class="fas fa-bookmark"></i></button>
-        <button class="p-dup px-2 py-2 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold" title="複製"><i class="fas fa-clone"></i></button>
-        <button class="p-del px-2 py-2 rounded-lg bg-red-100 text-red-600 text-xs font-bold" title="削除"><i class="fas fa-trash"></i></button>
-      </div>` : ''}
     </div>`
   }
 
@@ -287,7 +304,7 @@
             <span class="text-xs text-slate-400 ml-auto"><i class="fas fa-grip-vertical mr-1"></i>左端をドラッグ、または▲▼で自由に並び替え(この順序が実施画面の表示順になります)</span>
           </div>` : ''}
           <div class="flex items-center gap-2 px-2.5 text-[10px] text-slate-400 font-bold">
-            <span class="w-7 shrink-0"></span>${editable ? '<span class="w-7 shrink-0"></span>' : ''}<span class="w-14 shrink-0">画像</span><span class="flex-1 min-w-[120px]">景品名</span><span class="shrink-0 w-[118px]">演出</span><span class="shrink-0 w-[112px]">ポイント</span><span class="shrink-0 w-[96px]">口数</span><span class="shrink-0 w-28 text-right">小計/出現率</span>
+            <span class="${editable ? 'w-[68px]' : 'w-[80px]'} shrink-0">${editable ? '並替 / 画像' : '# / 画像'}</span><span class="flex-1 min-w-0">景品名</span><span class="shrink-0 w-[126px]">演出</span><span class="shrink-0 w-[112px]">ポイント</span><span class="shrink-0 w-[96px]">口数</span><span class="shrink-0 w-[104px] text-right">小計 / 出現率</span>
           </div>
           <div id="prize-list" class="space-y-2 max-h-[48vh] overflow-y-auto nice-scroll pr-1 mt-1">
             ${state.prizes.length === 0 ? '<p class="text-slate-400 text-sm p-2">景品を追加してください(種類数は自由。演出「白」=ハズレ扱い)</p>' : state.prizes.map((p, i) => prizeRow(p, i, editable, o.total_tickets)).join('')}
@@ -377,6 +394,7 @@
         row.querySelector('.p-qty').oninput = e => { p.quantity = Number(e.target.value) || 0; updateQtyCheck() }
         row.querySelector('.p-pts').oninput = e => { p.points = Math.max(0, Number(e.target.value) || 0); updateQtyCheck() }
         const tg = row.querySelector('.p-tags'); if (tg) tg.oninput = e => p.tags = e.target.value
+        const ex = row.querySelector('.p-ex'); if (ex) ex.onchange = e => { p.exchangeable = e.target.checked ? 1 : 0; renderEditor() }
         const rk = row.querySelector('.p-rank')
         if (rk) rk.onchange = e => { p.rank = rankOf(e.target.value); p.kind = isWinRank(p.rank) ? 'win' : 'lose'; renderEditor() }
         const img = row.querySelector('.p-img')
@@ -395,7 +413,7 @@
         if (sv) sv.onclick = async () => {
           if (!p.name) return toast('景品名を入力してください', true)
           try {
-            await api.post('/api/admin/catalog', { name: p.name, image: p.image, default_rank: p.rank, points: p.points, tags: p.tags })
+            await api.post('/api/admin/catalog', { name: p.name, image: p.image, default_rank: p.rank, points: p.points, tags: p.tags, exchangeable: p.exchangeable ?? 1 })
             toast(`「${p.name}」を景品リストに保存しました`)
             ensureCatalog()
           } catch (e) { toast(errMsg(e), true) }
@@ -444,7 +462,7 @@
     }
     syncRows()
 
-    document.getElementById('add-prize').onclick = () => { state.prizes.push({ kind: 'win', name: '', image: null, rank: 2, quantity: 1, points: 0 }); renderEditor(); setTimeout(() => { const rows = app.querySelectorAll('.prize-row'); rows[rows.length - 1]?.scrollIntoView({ block: 'nearest' }); rows[rows.length - 1]?.querySelector('.p-name')?.focus() }, 0) }
+    document.getElementById('add-prize').onclick = () => { state.prizes.push({ kind: 'win', name: '', image: null, rank: 2, quantity: 1, points: 0, tags: '', exchangeable: 1 }); renderEditor(); setTimeout(() => { const rows = app.querySelectorAll('.prize-row'); rows[rows.length - 1]?.scrollIntoView({ block: 'nearest' }); rows[rows.length - 1]?.querySelector('.p-name')?.focus() }, 0) }
     document.getElementById('add-from-catalog').onclick = () => catalogPicker()
     document.getElementById('prize-sort').onchange = e => {
       const k = e.target.value; if (!k) return
@@ -521,7 +539,7 @@
           <div class="aspect-square bg-slate-100 relative">${c.image ? `<img src="${c.image}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image text-2xl"></i></div>'}
             ${sel ? '<div class="absolute top-1 right-1 w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs"><i class="fas fa-check"></i></div>' : ''}
             <span class="absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[10px] font-black text-white" style="background:${col}">${rankLabel(c.default_rank)}</span></div>
-          <div class="p-2"><div class="text-xs font-bold truncate">${esc(c.name)}</div><div class="text-[11px] font-black text-slate-600">${pt(c.points)}pt</div><div class="flex flex-wrap gap-0.5 mt-1">${tagsHtml(c.tags, 'tag-xs')}</div></div>
+          <div class="p-2"><div class="text-xs font-bold truncate">${esc(c.name)}</div><div class="text-[11px] font-black text-slate-600">${pt(c.points)}pt ${Number(c.exchangeable ?? 1) ? '' : '<span class="text-slate-400 font-bold">交換不可</span>'}</div><div class="flex flex-wrap gap-0.5 mt-1">${tagsHtml(c.tags, 'tag-xs')}</div></div>
         </button>`
       }).join('')}</div>`
       grid.querySelectorAll('.cp-item').forEach(b => b.onclick = () => { const id = Number(b.dataset.id); picked.has(id) ? picked.delete(id) : picked.add(id); render() })
@@ -538,7 +556,7 @@
       // 選択順ではなく現在の表示順で追加
       filterItems(state.catalog, q, sortKey, rankFilter).filter(c => picked.has(c.id)).forEach(c => {
         const rank = rankOf(c.default_rank)
-        state.prizes.push({ kind: isWinRank(rank) ? 'win' : 'lose', name: c.name, image: c.image, rank, quantity: isWinRank(rank) ? 1 : 0, points: c.points || 0, tags: c.tags || '' })
+        state.prizes.push({ kind: isWinRank(rank) ? 'win' : 'lose', name: c.name, image: c.image, rank, quantity: isWinRank(rank) ? 1 : 0, points: c.points || 0, tags: c.tags || '', exchangeable: c.exchangeable ?? 1 })
       })
       m.remove(); renderEditor()
       toast(`${picked.size}件の景品を追加しました`)
@@ -644,6 +662,7 @@
                 <span class="text-[11px] text-slate-500 font-bold px-1.5 bg-slate-50 border-l self-stretch flex items-center shrink-0">pt</span>
               </div>
               <input type="text" class="cat-tags w-full min-w-0 text-[11px] border rounded px-2 py-1 text-slate-600" value="${esc(tagList(c.tags).join(', '))}" data-id="${c.id}" placeholder="タグ(カンマ区切り)">
+              <label class="flex items-center gap-1.5 text-[11px] font-bold cursor-pointer select-none ${Number(c.exchangeable ?? 1) ? 'text-emerald-700' : 'text-slate-400'}"><input type="checkbox" class="cat-ex accent-emerald-600" data-id="${c.id}" ${Number(c.exchangeable ?? 1) ? 'checked' : ''}><i class="fas fa-right-left"></i>ポイント交換${Number(c.exchangeable ?? 1) ? '可' : '不可'}</label>
               <div class="flex flex-wrap gap-1 min-h-[16px]">${tagsHtml(c.tags, 'tag-xs')}</div>
               <button class="cat-del w-full py-1 rounded bg-red-50 text-red-500 text-xs font-bold" data-id="${c.id}"><i class="fas fa-trash mr-1"></i>削除</button>
             </div>
@@ -670,6 +689,11 @@
       await api.put(`/api/admin/catalog/${sel.dataset.id}`, { default_rank: Number(sel.value) })
       const c = state.catalog.find(x => x.id === Number(sel.dataset.id)); if (c) { c.default_rank = Number(sel.value); c.kind = isWinRank(c.default_rank) ? 'win' : 'lose' }
       toast('演出ランクを更新しました'); renderCatalog()
+    })
+    app.querySelectorAll('.cat-ex').forEach(inp => inp.onchange = async () => {
+      await api.put(`/api/admin/catalog/${inp.dataset.id}`, { exchangeable: inp.checked })
+      const c = state.catalog.find(x => x.id === Number(inp.dataset.id)); if (c) c.exchangeable = inp.checked ? 1 : 0
+      toast(inp.checked ? 'ポイント交換「可」にしました' : 'ポイント交換「不可」にしました'); renderCatalog()
     })
     app.querySelectorAll('.cat-tags').forEach(inp => inp.onchange = async () => {
       await api.put(`/api/admin/catalog/${inp.dataset.id}`, { tags: inp.value })
@@ -705,6 +729,7 @@
             ${rankSelect('w-full px-3 py-2.5 rounded-lg border font-bold', 2, 'id="ca-rank"')}
             <div class="flex items-center border rounded-lg overflow-hidden"><input id="ca-pts" type="number" min="0" value="0" class="flex-1 min-w-0 px-3 py-2.5 font-bold text-right outline-none"><span class="text-sm text-slate-500 font-bold px-3 bg-slate-50 border-l self-stretch flex items-center shrink-0">pt</span></div>
             <input id="ca-tags" type="text" placeholder="タグ(カンマ区切り 例: ポケカ, SAR, 151)" class="w-full px-3 py-2.5 rounded-lg border text-sm">
+            <label class="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer"><input id="ca-ex" type="checkbox" checked class="accent-emerald-600 w-4 h-4"><i class="fas fa-right-left text-emerald-600"></i>ポイント交換可</label>
           </div>
         </div>
         <div class="flex gap-2 mt-5">
@@ -725,7 +750,7 @@
       const name = m.querySelector('#ca-name').value.trim()
       if (!name) return toast('景品名を入力してください', true)
       try {
-        await api.post('/api/admin/catalog', { name, image, default_rank: Number(m.querySelector('#ca-rank').value), points: Number(m.querySelector('#ca-pts').value) || 0, tags: m.querySelector('#ca-tags').value })
+        await api.post('/api/admin/catalog', { name, image, default_rank: Number(m.querySelector('#ca-rank').value), points: Number(m.querySelector('#ca-pts').value) || 0, tags: m.querySelector('#ca-tags').value, exchangeable: m.querySelector('#ca-ex').checked })
         m.remove(); toast('登録しました'); loadCatalog()
       } catch (e) { toast(errMsg(e), true) }
     }

@@ -80,6 +80,7 @@ async function findDrawn(db: D1Database, oripaId: number, numbers: number[]): Pr
 const normRank = (r: any) => { const n = Number(r) || 0; return n <= 1 ? 0 : Math.min(6, n) }
 const kindOf = (rank: number) => (rank >= 2 ? 'win' : 'lose')
 const normPoints = (p: any) => Math.max(0, Math.floor(Number(p) || 0))
+const normBool = (v: any, def = 1) => (v === undefined || v === null ? def : (v ? 1 : 0))
 // タグ: 配列 or カンマ/空白区切り文字列 → 正規化したカンマ区切り(重複除去・最大20個・各30文字)
 const normTags = (t: any): string => {
   const arr = Array.isArray(t) ? t : String(t ?? '').split(/[,、\s]+/)
@@ -122,21 +123,21 @@ app.get('/api/admin/catalog', async (c) => {
 
 app.post('/api/admin/catalog', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
-  const { name, image, default_rank, points, tags } = await c.req.json()
+  const { name, image, default_rank, points, tags, exchangeable } = await c.req.json()
   if (!name) return c.json({ error: '景品名は必須です' }, 400)
   const rank = normRank(default_rank)
-  const r = await c.env.DB.prepare('INSERT INTO catalog_items (kind,name,image,default_rank,points,tags) VALUES (?,?,?,?,?,?)')
-    .bind(kindOf(rank), String(name).slice(0, 100), image || null, rank, normPoints(points), normTags(tags)).run()
+  const r = await c.env.DB.prepare('INSERT INTO catalog_items (kind,name,image,default_rank,points,tags,exchangeable) VALUES (?,?,?,?,?,?,?)')
+    .bind(kindOf(rank), String(name).slice(0, 100), image || null, rank, normPoints(points), normTags(tags), normBool(exchangeable)).run()
   return c.json({ id: r.meta.last_row_id })
 })
 
 app.put('/api/admin/catalog/:id', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
   const id = Number(c.req.param('id'))
-  const { name, image, default_rank, points, tags } = await c.req.json()
+  const { name, image, default_rank, points, tags, exchangeable } = await c.req.json()
   const rank = default_rank === undefined || default_rank === null ? null : normRank(default_rank)
-  await c.env.DB.prepare('UPDATE catalog_items SET name=COALESCE(?,name), image=COALESCE(?,image), default_rank=COALESCE(?,default_rank), kind=COALESCE(?,kind), points=COALESCE(?,points), tags=COALESCE(?,tags) WHERE id=?')
-    .bind(name ?? null, image ?? null, rank, rank === null ? null : kindOf(rank), points === undefined || points === null ? null : normPoints(points), tags === undefined || tags === null ? null : normTags(tags), id).run()
+  await c.env.DB.prepare('UPDATE catalog_items SET name=COALESCE(?,name), image=COALESCE(?,image), default_rank=COALESCE(?,default_rank), kind=COALESCE(?,kind), points=COALESCE(?,points), tags=COALESCE(?,tags), exchangeable=COALESCE(?,exchangeable) WHERE id=?')
+    .bind(name ?? null, image ?? null, rank, rank === null ? null : kindOf(rank), points === undefined || points === null ? null : normPoints(points), tags === undefined || tags === null ? null : normTags(tags), exchangeable === undefined || exchangeable === null ? null : (exchangeable ? 1 : 0), id).run()
   return c.json({ ok: true })
 })
 
@@ -192,6 +193,26 @@ app.delete('/api/admin/oripas/:id', async (c) => {
   return c.json({ ok: true })
 })
 
+// duplicate oripa (as draft, with prizes; drawn counters reset)
+app.post('/api/admin/oripas/:id/duplicate', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const id = Number(c.req.param('id'))
+  const o = await c.env.DB.prepare('SELECT * FROM oripas WHERE id=?').bind(id).first<any>()
+  if (!o) return c.json({ error: 'not found' }, 404)
+  const body = await c.req.json().catch(() => ({}))
+  const name = String(body?.name || `${o.name} のコピー`).slice(0, 100)
+  const r = await c.env.DB.prepare("INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status) VALUES (?,?,?,?,'draft')")
+    .bind(name, o.thumbnail, o.price_per_ticket, o.total_tickets).run()
+  const newId = r.meta.last_row_id as number
+  const prizes = (await c.env.DB.prepare('SELECT * FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(id).all<any>()).results
+  if (prizes.length) {
+    const stmts = prizes.map((p: any) => c.env.DB.prepare('INSERT INTO oripa_prizes (oripa_id,idx,kind,name,image,rank,quantity,points,tags,exchangeable) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(newId, p.idx, p.kind, p.name, p.image, p.rank, p.quantity, p.points ?? 0, p.tags ?? '', p.exchangeable ?? 1))
+    await c.env.DB.batch(stmts)
+  }
+  return c.json({ id: newId })
+})
+
 // prizes composition (draft only)
 app.get('/api/admin/oripas/:id/prizes', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
@@ -210,8 +231,8 @@ app.put('/api/admin/oripas/:id/prizes', async (c) => {
   const stmts = [c.env.DB.prepare('DELETE FROM oripa_prizes WHERE oripa_id=?').bind(id)]
   prizes.forEach((p, i) => {
     const rank = normRank(p.rank)
-    stmts.push(c.env.DB.prepare('INSERT INTO oripa_prizes (oripa_id,idx,kind,name,image,rank,quantity,points,tags) VALUES (?,?,?,?,?,?,?,?,?)')
-      .bind(id, i, kindOf(rank), String(p.name || ''), p.image || null, rank, Math.max(0, Number(p.quantity) || 0), normPoints(p.points), normTags(p.tags)))
+    stmts.push(c.env.DB.prepare('INSERT INTO oripa_prizes (oripa_id,idx,kind,name,image,rank,quantity,points,tags,exchangeable) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, i, kindOf(rank), String(p.name || ''), p.image || null, rank, Math.max(0, Number(p.quantity) || 0), normPoints(p.points), normTags(p.tags), normBool(p.exchangeable)))
   })
   await c.env.DB.batch(stmts)
   return c.json({ ok: true })
@@ -292,7 +313,7 @@ app.get('/api/oripas/:id', async (c) => {
   const id = Number(c.req.param('id'))
   const o = await c.env.DB.prepare("SELECT * FROM oripas WHERE id=? AND status IN ('published','hidden','finished')").bind(id).first<any>()
   if (!o) return c.json({ error: 'not found' }, 404)
-  const prizes = (await c.env.DB.prepare('SELECT idx,kind,name,image,rank,quantity,drawn,points FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(id).all()).results
+  const prizes = (await c.env.DB.prepare('SELECT idx,kind,name,image,rank,quantity,drawn,points,exchangeable FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(id).all()).results
   const drawn = await c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM drawn_numbers WHERE oripa_id=?').bind(id).first<any>()
   return c.json({ oripa: o, prizes, drawn_count: drawn?.cnt ?? 0 })
 })
@@ -376,12 +397,12 @@ app.post('/api/oripas/:id/draw', async (c) => {
   const byIdx = new Map<number, any>(prizes.map((p: any) => [p.idx, p]))
   const results = nums.map(n => {
     const p = byIdx.get(prizeIdxOf(map, n))
-    return { number: n, prizeIdx: p?.idx ?? -1, kind: p?.kind ?? 'lose', name: p?.name ?? '?', image: p?.image ?? null, rank: p?.rank ?? 0 }
+    return { number: n, prizeIdx: p?.idx ?? -1, kind: p?.kind ?? 'lose', name: p?.name ?? '?', image: p?.image ?? null, rank: p?.rank ?? 0, points: p?.points ?? 0, exchangeable: p?.exchangeable ?? 1 }
   })
   const bestRank = results.reduce((m, r) => Math.max(m, r.kind === 'win' ? r.rank : 0), 0)
 
   // record session
-  const resultsLite = results.map(r => ({ number: r.number, prizeIdx: r.prizeIdx, kind: r.kind, name: r.name, rank: r.rank }))
+  const resultsLite = results.map(r => ({ number: r.number, prizeIdx: r.prizeIdx, kind: r.kind, name: r.name, rank: r.rank, points: r.points, exchangeable: r.exchangeable }))
   const sr = await c.env.DB.prepare('INSERT INTO draw_sessions (oripa_id,oripa_name,ticket_count,numbers,results,best_rank) VALUES (?,?,?,?,?,?)')
     .bind(id, o.name, nums.length, JSON.stringify(nums), JSON.stringify(resultsLite), bestRank).run()
   const sessionId = sr.meta.last_row_id as number
@@ -578,9 +599,9 @@ app.get('/api/sessions/:id', async (c) => {
   if (!s) return c.json({ error: 'not found' }, 404)
   const results = JSON.parse(s.results)
   // enrich images from oripa_prizes
-  const prizes = (await c.env.DB.prepare('SELECT idx,image FROM oripa_prizes WHERE oripa_id=?').bind(s.oripa_id).all<any>()).results
-  const imgByIdx = new Map<number, string | null>(prizes.map((p: any) => [p.idx, p.image]))
-  for (const r of results) r.image = imgByIdx.get(r.prizeIdx) ?? null
+  const prizes = (await c.env.DB.prepare('SELECT idx,image,points,exchangeable FROM oripa_prizes WHERE oripa_id=?').bind(s.oripa_id).all<any>()).results
+  const byIdx = new Map<number, any>(prizes.map((p: any) => [p.idx, p]))
+  for (const r of results) { const p = byIdx.get(r.prizeIdx); r.image = p?.image ?? null; if (r.points === undefined) r.points = p?.points ?? 0; if (r.exchangeable === undefined) r.exchangeable = p?.exchangeable ?? 1 }
   return c.json({ session: { ...s, results } })
 })
 

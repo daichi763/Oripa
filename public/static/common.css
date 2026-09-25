@@ -413,3 +413,9 @@ body.front-body input, body.front-body textarea { -webkit-user-select: text; use
 /* ===== タグチップ ===== */
 .tag-chip { display: inline-block; padding: 1px 7px; border-radius: 999px; background: #eef2ff; color: #4338ca; font-size: 11px; font-weight: 700; line-height: 1.5; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag-chip.tag-xs { font-size: 9.5px; padding: 0 5px; }
+
+/* ===== 結果カード(ポイント交換選択) ===== */
+.result-card { transition: transform .1s, box-shadow .15s; }
+.result-card[data-ex="1"]:active { transform: scale(.97); }
+.exch-check { transition: background .15s, color .15s; }
+#exch-total.pop { animation: cellPop .25s ease-out; display: inline-block; }
