@@ -487,7 +487,7 @@
       const isWin = r.kind === 'win'
       const ex = isExch(r)
       const sel = selectable && ex && selected.has(i)
-      return `<div class="result-card relative rounded-xl overflow-hidden border-2 bg-white ${isWin ? 'shadow-md' : 'opacity-80'} ${selectable && ex ? 'cursor-pointer select-none' : ''} ${sel ? 'ring-4 ring-emerald-400 border-emerald-500' : ''}" data-i="${i}" data-ex="${ex ? 1 : 0}" style="border-color:${sel ? '#10b981' : (isWin ? dispC(r.rank) : '#cbd5e1')};animation:bannerPop .5s ${i * 0.08}s both">
+      return `<div class="result-card relative rounded-xl overflow-hidden border-2 bg-white ${isWin ? 'shadow-md' : 'opacity-80'} ${selectable && ex ? 'cursor-pointer select-none' : ''} ${sel ? 'ring-4 ring-emerald-400 border-emerald-500' : ''}" data-i="${i}" data-ex="${ex ? 1 : 0}" style="border-color:${sel ? '#10b981' : (isWin ? dispC(r.rank) : '#cbd5e1')}">
         <div class="aspect-square bg-slate-100 relative">
           ${r.image ? `<img src="${r.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-5xl">${isWin ? '🎁' : '💧'}</div>`}
           <span class="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-black/60 text-white text-xs font-bold">No.${r.number}</span>
@@ -507,7 +507,7 @@
     if (!lo) return ''
     const ex = isExch(lo)
     const sel = ex && selected.has(LO_KEY)
-    return `<div id="lastone-card" class="result-card lastone-card flex items-center gap-4 rounded-2xl border-2 p-3 pr-5 bg-gradient-to-r from-fuchsia-50 via-white to-amber-50 shadow-md ${ex ? 'cursor-pointer select-none' : ''} ${sel ? 'ring-4 ring-emerald-400' : ''}" data-ex="${ex ? 1 : 0}" style="border-color:${sel ? '#10b981' : '#c026d3'};animation:bannerPop .5s both">
+    return `<div id="lastone-card" class="result-card lastone-card flex items-center gap-4 rounded-2xl border-2 p-3 pr-5 bg-gradient-to-r from-fuchsia-50 via-white to-amber-50 shadow-md ${ex ? 'cursor-pointer select-none' : ''} ${sel ? 'ring-4 ring-emerald-400' : ''}" data-ex="${ex ? 1 : 0}" style="border-color:${sel ? '#10b981' : '#c026d3'}">
       <div class="w-20 h-20 rounded-xl bg-white border overflow-hidden shrink-0 relative">
         ${lo.image ? `<img src="${lo.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-4xl">🏁</div>`}
       </div>
@@ -577,9 +577,18 @@
     }
   }
 
+  // 結果の表示順: ポイント高い順 → 演出ランク高い順 → 番号順(一度だけソートして交換選択のindexを安定させる)
+  function sortResults(obj) {
+    if (obj._sorted) return obj.results
+    obj.results = [...obj.results].sort((a, b) => (Number(b.points) || 0) - (Number(a.points) || 0) || (b.kind === 'win' ? b.rank : 0) - (a.kind === 'win' ? a.rank : 0) || a.number - b.number)
+    obj._sorted = true
+    return obj.results
+  }
+  // 見出し: 金(5)以上のあたりがある場合のみ金色で「おめでとうございます!!」
+  const congratsHtml = best => Number(best) >= 5 ? `<h1 class="congrats-gold text-3xl md:text-4xl font-black truncate"><i class="fas fa-crown mr-3"></i>おめでとうございます!!</h1>` : ''
   function renderResult(res) {
     state.view = 'result'
-    const wins = res.results.filter(r => r.kind === 'win')
+    sortResults(res)
     const best = res.bestRank
     const canReplay = !!(res.fx && res.fx.videoId != null) || res.fx === undefined
     app.innerHTML = `
@@ -587,10 +596,8 @@
       <div class="w-full h-full flex flex-col bg-gradient-to-b from-white via-slate-50 to-white">
         <header class="flex items-center justify-between gap-4 px-6 py-4 border-b border-amber-300 bg-white pr-20">
           <div class="min-w-0">
-            <h1 class="text-3xl md:text-4xl font-black truncate" style="color:${wins.length ? dispC(best) : '#94a3b8'}">
-              ${wins.length ? `<i class="fas fa-crown mr-3"></i>おめでとうございます!あたり ${wins.length}枚!` : '残念…また挑戦してね!'}
-            </h1>
-            <p class="text-slate-400 mt-1">${esc(res.oripaName)}|${res.results.length}口 抽選結果</p>
+            ${congratsHtml(best)}
+            <p class="text-slate-600 font-bold ${Number(best) >= 5 ? 'mt-1' : 'text-2xl'}">${esc(res.oripaName)}|${res.results.length}口 抽選結果</p>
           </div>
           <button id="replay-btn" class="shrink-0 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black text-lg ${canReplay ? '' : 'opacity-40 pointer-events-none'}"><i class="fas fa-film mr-2"></i>演出をもう一度</button>
         </header>
@@ -661,15 +668,16 @@
     })
   }
   function renderHistoryDetail(s) {
-    const wins = s.results.filter(r => r.kind === 'win')
+    sortResults(s)
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full flex flex-col bg-slate-50">
         <header class="flex items-center gap-4 px-6 py-4 border-b border-amber-300 bg-white pr-20">
           <button id="back-btn" class="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-arrow-left"></i></button>
           <div class="min-w-0 flex-1">
+            ${congratsHtml(s.best_rank)}
             <h1 class="text-2xl font-black truncate">${esc(s.oripa_name)}</h1>
-            <p class="text-sm text-slate-400">${new Date(s.created_at + 'Z').toLocaleString('ja-JP')}|${s.ticket_count}口|あたり${wins.length}枚</p>
+            <p class="text-sm text-slate-400">${new Date(s.created_at + 'Z').toLocaleString('ja-JP')}|${s.ticket_count}口</p>
           </div>
           <button id="hist-replay-btn" class="shrink-0 px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black"><i class="fas fa-film mr-2"></i>演出を再生</button>
         </header>

@@ -427,3 +427,14 @@ body.front-body input, body.front-body textarea { -webkit-user-select: text; use
   paint-order: stroke fill;
   -webkit-text-stroke: 1px rgba(0,0,0,.55);
 }
+
+/* 結果画面: 金以上のあたり時のみ表示する金色の見出し */
+.congrats-gold {
+  background: linear-gradient(90deg, #b8860b 0%, #ffd700 25%, #fff3b0 50%, #ffd700 75%, #b8860b 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 1px 0 rgba(120,80,0,.5)) drop-shadow(0 2px 6px rgba(255,200,0,.35));
+  animation: goldShine 2.4s linear infinite;
+}
+.congrats-gold i { -webkit-text-fill-color: #f5c400; color: #f5c400; }
+@keyframes goldShine { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
