@@ -12,7 +12,8 @@
     pageSize: 500,
     sortMode: 'asc',     // asc | remain
     lastResult: null,
-    drawing: false
+    drawing: false,
+    randomBusy: false
   }
   const yen = n => Number(n || 0).toLocaleString('ja-JP')
   const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]))
@@ -216,7 +217,7 @@
               あと <span id="remain-count" class="text-3xl">${remainCnt}</span> 個選べます
             </div>
             <button id="sort-btn" class="px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-sort mr-1"></i>${state.sortMode === 'asc' ? '番号順' : '残数字優先'}</button>
-            <button id="random-btn" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-bold"><i class="fas fa-dice mr-1"></i>残り分ランダム</button>
+            <button id="random-btn" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-bold text-white shadow-sm"><i class="fas fa-dice mr-1"></i>残り分ランダム</button>
             <button id="clear-btn" class="px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-700 shadow-sm font-bold"><i class="fas fa-eraser mr-1"></i>クリア</button>
             <button id="start-btn" class="btn-glow px-8 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-lg text-white ${state.selected.size === state.ticketCount ? 'ready-pulse' : 'opacity-40 pointer-events-none'}" ${state.selected.size === state.ticketCount ? 'data-ready-fx="1"' : ''}>
               <i class="fas fa-bolt mr-2"></i>抽選スタート!</button>
@@ -251,19 +252,33 @@
       document.getElementById('pg-prev').onclick = () => { state.page--; renderSelect() }
       document.getElementById('pg-next').onclick = () => { state.page++; renderSelect() }
     }
-    document.getElementById('random-btn').onclick = async function () {
-      if (this.dataset.busy) return
-      this.dataset.busy = '1'
-      setTimeout(() => delete this.dataset.busy, 1500)
-      SFX.tap()
+    // 残り分ランダム: 押した瞬間(pointerdown)にロックして連打を防止。番号が選べるまでは番号グリッドもロックし、
+    // 選べたら再描画されて再度選択・解除が可能になる
+    const randomBtn = document.getElementById('random-btn')
+    const randomPick = async () => {
+      if (state.randomBusy || state.drawing) return
       const need = state.ticketCount - state.selected.size
+      SFX.tap()
       if (need <= 0) return toast('もう選択済みです', true)
-      const { data } = await axios.post(`/api/oripas/${o.id}/random`, { count: need, exclude: [...state.selected] })
-      if (!data.numbers || data.numbers.length === 0) return toast('選べる番号が見つかりません', true)
-      data.numbers.forEach(n => { if (state.selected.size < state.ticketCount) state.selected.add(n) })
-      SFX.ok()
-      renderSelect()
+      state.randomBusy = true
+      randomBtn.disabled = true
+      randomBtn.classList.add('opacity-60', 'pointer-events-none')
+      randomBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin mr-1"></i>選択中…'
+      const grid = document.getElementById('numgrid'); if (grid) grid.classList.add('locked')
+      try {
+        const { data } = await axios.post(`/api/oripas/${o.id}/random`, { count: need, exclude: [...state.selected] }, { timeout: 20000 })
+        if (!data.numbers || data.numbers.length === 0) { toast('選べる番号が見つかりません', true); return }
+        data.numbers.forEach(n => { if (state.selected.size < state.ticketCount) state.selected.add(n) })
+        SFX.ok()
+      } catch (e) {
+        toast(e.response?.data?.error || 'ランダム選択に失敗しました。もう一度お試しください', true)
+      } finally {
+        state.randomBusy = false
+        if (state.view === 'select') renderSelect()
+      }
     }
+    randomBtn.addEventListener('pointerdown', e => { e.preventDefault(); randomPick() })
+    randomBtn.addEventListener('click', e => { e.preventDefault(); randomPick() })
     bindNumberGrid()
     const startBtn = document.getElementById('start-btn')
     // タッチ検知(pointerdown)の瞬間にロック → 連打・二重送信を防止。click は pointer 非対応環境のフォールバック
@@ -290,6 +305,7 @@
   // 1マスの選択/解除。mode: 'toggle' | 'add' | 'remove'
   let limitToastAt = 0
   function applyCell(cell, mode) {
+    if (state.randomBusy || state.drawing) return false
     if (!cell || cell.classList.contains('drawn')) return false
     const n = Number(cell.dataset.n)
     const has = state.selected.has(n)
@@ -486,11 +502,36 @@
       </div>`
     }).join('')
   }
+  // ラストワン賞(最後の1口を引いたセッションに別枠で付与)のバナー。交換可ならタップで合計に含める
+  const LO_KEY = 'lastOne'
+  function lastOneHtml(lo, selected) {
+    if (!lo) return ''
+    const ex = isExch(lo)
+    const sel = ex && selected.has(LO_KEY)
+    return `<div id="lastone-card" class="result-card lastone-card flex items-center gap-4 rounded-2xl border-2 p-3 pr-5 bg-gradient-to-r from-fuchsia-50 via-white to-amber-50 shadow-md ${ex ? 'cursor-pointer select-none' : ''} ${sel ? 'ring-4 ring-emerald-400' : ''}" data-ex="${ex ? 1 : 0}" style="border-color:${sel ? '#10b981' : '#c026d3'};animation:bannerPop .5s both">
+      <div class="w-20 h-20 rounded-xl bg-white border overflow-hidden shrink-0 relative">
+        ${lo.image ? `<img src="${lo.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-4xl">🏁</div>`}
+      </div>
+      <div class="min-w-0 flex-1">
+        <div class="text-xs font-black text-fuchsia-700"><i class="fas fa-flag-checkered mr-1"></i>ラストワン賞 獲得!</div>
+        <div class="text-xl font-black text-slate-800 truncate">${esc(lo.name)}</div>
+        ${Number(lo.points) > 0 ? `<div class="text-sm font-black ${ex ? 'text-emerald-600' : 'text-slate-400'}">${ptf(lo.points)}pt${ex ? '' : '(交換不可)'}</div>` : ''}
+      </div>
+      ${ex ? `<span class="exch-check w-10 h-10 rounded-full flex items-center justify-center text-lg shadow shrink-0 ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}"><i class="fas fa-check"></i></span>` : ''}
+    </div>`
+  }
+  // 交換対象のインデックス一覧(番号とラストワン賞)と合計
+  function exchKeys(results, lo) {
+    const keys = results.map((r, i) => isExch(r) ? i : -1).filter(i => i >= 0)
+    if (lo && isExch(lo)) keys.push(LO_KEY)
+    return keys
+  }
+  const exchPoints = (results, lo, k) => Number((k === LO_KEY ? lo : results[k]).points || 0)
   // ポイント交換の選択バー(結果画面/履歴詳細 共通)
-  function exchangeBarHtml(results, selected) {
-    const exIdx = results.map((r, i) => isExch(r) ? i : -1).filter(i => i >= 0)
+  function exchangeBarHtml(results, selected, lo = null) {
+    const exIdx = exchKeys(results, lo)
     if (exIdx.length === 0) return ''
-    const total = exIdx.filter(i => selected.has(i)).reduce((a, i) => a + Number(results[i].points || 0), 0)
+    const total = exIdx.filter(i => selected.has(i)).reduce((a, i) => a + exchPoints(results, lo, i), 0)
     const allSel = exIdx.every(i => selected.has(i))
     return `<div id="exch-bar" class="flex items-center justify-between gap-4 px-6 py-3 bg-emerald-50 border-b border-emerald-200 flex-wrap">
       <div class="flex items-center gap-3 flex-wrap">
@@ -505,32 +546,35 @@
     </div>`
   }
   // 再描画せずに選択状態・合計をその場で更新(アニメーション再発火を防ぐ)
-  function updateExchangeUI(results, selected) {
-    const exIdx = results.map((r, i) => isExch(r) ? i : -1).filter(i => i >= 0)
+  function updateExchangeUI(results, selected, lo = null) {
+    const exIdx = exchKeys(results, lo)
     app.querySelectorAll('.result-card[data-ex="1"]').forEach(card => {
-      const i = Number(card.dataset.i); const sel = selected.has(i); const r = results[i]
+      const isLo = card.id === 'lastone-card'
+      const i = isLo ? LO_KEY : Number(card.dataset.i); const sel = selected.has(i); const r = isLo ? lo : results[i]
       card.classList.toggle('ring-4', sel); card.classList.toggle('ring-emerald-400', sel); card.classList.toggle('border-emerald-500', sel)
-      card.style.borderColor = sel ? '#10b981' : (r.kind === 'win' ? dispC(r.rank) : '#cbd5e1')
+      card.style.borderColor = sel ? '#10b981' : (isLo ? '#c026d3' : (r.kind === 'win' ? dispC(r.rank) : '#cbd5e1'))
       const chk = card.querySelector('.exch-check')
-      if (chk) chk.className = `exch-check absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center text-base shadow ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}`
+      if (chk) chk.className = isLo
+        ? `exch-check w-10 h-10 rounded-full flex items-center justify-center text-lg shadow shrink-0 ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}`
+        : `exch-check absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center text-base shadow ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}`
     })
-    const total = exIdx.filter(i => selected.has(i)).reduce((a, i) => a + Number(results[i].points || 0), 0)
+    const total = exIdx.filter(i => selected.has(i)).reduce((a, i) => a + exchPoints(results, lo, i), 0)
     const cnt = document.getElementById('exch-count'); if (cnt) cnt.textContent = exIdx.filter(i => selected.has(i)).length
     const tot = document.getElementById('exch-total'); if (tot) { tot.textContent = ptf(total); tot.classList.remove('pop'); void tot.offsetWidth; tot.classList.add('pop') }
     const all = document.getElementById('exch-all'); if (all) all.innerHTML = exIdx.every(i => selected.has(i)) ? '<i class="fas fa-square mr-1"></i>すべて解除' : '<i class="fas fa-check-double mr-1"></i>まとめてチェック'
   }
-  function bindExchange(results, selected) {
+  function bindExchange(results, selected, lo = null) {
     app.querySelectorAll('.result-card[data-ex="1"]').forEach(card => card.onclick = () => {
-      const i = Number(card.dataset.i)
+      const i = card.id === 'lastone-card' ? LO_KEY : Number(card.dataset.i)
       selected.has(i) ? selected.delete(i) : selected.add(i)
-      SFX.select(); updateExchangeUI(results, selected)
+      SFX.select(); updateExchangeUI(results, selected, lo)
     })
     const all = document.getElementById('exch-all')
     if (all) all.onclick = () => {
-      const exIdx = results.map((r, i) => isExch(r) ? i : -1).filter(i => i >= 0)
+      const exIdx = exchKeys(results, lo)
       const allSel = exIdx.every(i => selected.has(i))
       exIdx.forEach(i => allSel ? selected.delete(i) : selected.add(i))
-      SFX.ok(); updateExchangeUI(results, selected)
+      SFX.ok(); updateExchangeUI(results, selected, lo)
     }
   }
 
@@ -551,8 +595,9 @@
           </div>
           <button id="replay-btn" class="shrink-0 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black text-lg ${canReplay ? '' : 'opacity-40 pointer-events-none'}"><i class="fas fa-film mr-2"></i>演出をもう一度</button>
         </header>
-        ${exchangeBarHtml(res.results, res._exch || (res._exch = new Set()))}
+        ${exchangeBarHtml(res.results, res._exch || (res._exch = new Set()), res.lastOne)}
         <main id="result-main" class="flex-1 overflow-y-auto nice-scroll p-6">
+          ${res.lastOne ? `<div class="mb-5">${lastOneHtml(res.lastOne, res._exch)}</div>` : ''}
           <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(res.results, { selectable: true, selected: res._exch })}</div>
         </main>
         <footer class="flex items-center justify-center gap-4 p-5 border-t border-slate-200 bg-white">
@@ -561,7 +606,7 @@
         </footer>
       </div>`
     bindMute()
-    bindExchange(res.results, res._exch)
+    bindExchange(res.results, res._exch, res.lastOne)
     document.getElementById('again-btn').onclick = () => { SFX.tap(); openDetail(state.current.oripa.id) }
     document.getElementById('home-btn').onclick = () => { SFX.tap(); renderList() }
     const rb = document.getElementById('replay-btn')
@@ -629,13 +674,14 @@
           </div>
           <button id="hist-replay-btn" class="shrink-0 px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black"><i class="fas fa-film mr-2"></i>演出を再生</button>
         </header>
-        ${exchangeBarHtml(s.results, s._exch || (s._exch = new Set()))}
+        ${exchangeBarHtml(s.results, s._exch || (s._exch = new Set()), s.lastOne)}
         <main id="result-main" class="flex-1 overflow-y-auto nice-scroll p-6">
+          ${s.lastOne ? `<div class="mb-5">${lastOneHtml(s.lastOne, s._exch)}</div>` : ''}
           <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(s.results, { selectable: true, selected: s._exch })}</div>
         </main>
       </div>`
     bindMute()
-    bindExchange(s.results, s._exch)
+    bindExchange(s.results, s._exch, s.lastOne)
     document.getElementById('back-btn').onclick = () => { SFX.tap(); renderHistory() }
     const hb = document.getElementById('hist-replay-btn')
     hb.onclick = async () => {

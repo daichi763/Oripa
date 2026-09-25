@@ -152,7 +152,7 @@
             <div class="p-4">
               <h3 class="font-bold text-lg truncate">${esc(o.name)}</h3>
               <div class="text-sm text-slate-500 mt-1">¥${yen(o.price_per_ticket)}/口|全${yen(o.total_tickets)}口</div>
-              <div class="mt-2 text-sm font-bold ${remain === 0 ? 'text-red-600' : 'text-emerald-600'}">${yen(o.drawn_count)}口 消化/残り ${yen(remain)}口</div>
+              <div class="mt-2 text-sm font-bold ${remain === 0 ? 'text-red-600' : 'text-emerald-600'}">${yen(o.drawn_count)}口 消化/残り ${yen(remain)}口${o.last_one_enabled ? ` <span class="ml-2 px-1.5 py-0.5 rounded text-[10px] ${o.last_one_session_id ? 'bg-slate-200 text-slate-500' : 'bg-fuchsia-100 text-fuchsia-700'}"><i class="fas fa-flag-checkered mr-0.5"></i>ラストワン${o.last_one_session_id ? '済' : ''}</span>` : ''}</div>
               <div class="h-2 rounded-full bg-slate-200 mt-1.5 overflow-hidden"><div class="h-full bg-emerald-500" style="width:${o.total_tickets ? (o.drawn_count / o.total_tickets * 100) : 0}%"></div></div>
               <div class="flex gap-2 mt-4 flex-wrap">
                 <button class="edit-btn flex-1 px-3 py-2 rounded-lg bg-slate-800 text-white text-sm font-bold" data-id="${o.id}"><i class="fas fa-pen mr-1"></i>${o.status === 'draft' ? '編集' : '詳細・番号確認'}</button>
@@ -197,7 +197,7 @@
       state.current = { ...o }
       state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: rankOf(p.rank), quantity: p.quantity, drawn: p.drawn, points: p.points || 0, tags: p.tags || '', exchangeable: p.exchangeable ?? 1 }))
     } else {
-      state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0 }
+      state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0, last_one_enabled: 0, last_one_name: '', last_one_image: null, last_one_points: 0, last_one_exchangeable: 1 }
       state.prizes = []
     }
     renderEditor()
@@ -256,6 +256,7 @@
   function renderEditor() {
     const o = state.current
     const editable = !o.id || o.status === 'draft'
+    const loLocked = !!o.last_one_session_id
     const sumQty = () => state.prizes.reduce((s, p) => s + (Number(p.quantity) || 0), 0)
     app.innerHTML = layout(`
       <button id="back-btn" class="mb-4 px-4 py-2 rounded-lg bg-white border font-bold text-sm"><i class="fas fa-arrow-left mr-1"></i>一覧へ戻る</button>
@@ -275,6 +276,35 @@
               <input id="o-price" type="number" min="0" class="w-full mt-1 px-3 py-2.5 rounded-lg border border-slate-300 text-right font-bold" value="${o.price_per_ticket}"></label>
             <label><span class="text-sm font-bold text-slate-600">総口数(最大100,000)</span>
               <input id="o-total" type="number" min="1" max="100000" class="w-full mt-1 px-3 py-2.5 rounded-lg border border-slate-300 text-right font-bold" value="${o.total_tickets}" ${editable ? '' : 'disabled'}></label>
+          </div>
+          <!-- ラストワン賞 -->
+          <div id="lo-box" class="mt-4 rounded-xl border ${o.last_one_enabled ? 'border-fuchsia-300 bg-fuchsia-50/40' : 'border-slate-200 bg-slate-50'} p-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-sm font-black text-slate-700"><i class="fas fa-flag-checkered mr-1 text-fuchsia-600"></i>ラストワン賞</span>
+              <div class="flex rounded-lg overflow-hidden border border-slate-300 text-xs font-bold">
+                <button type="button" class="lo-toggle px-3 py-1.5 ${o.last_one_enabled ? 'bg-fuchsia-600 text-white' : 'bg-white text-slate-500'}" data-v="1" ${loLocked ? 'disabled' : ''}>あり</button>
+                <button type="button" class="lo-toggle px-3 py-1.5 ${!o.last_one_enabled ? 'bg-slate-700 text-white' : 'bg-white text-slate-500'}" data-v="0" ${loLocked ? 'disabled' : ''}>なし</button>
+              </div>
+            </div>
+            ${o.last_one_enabled ? `<div class="flex gap-2 mt-3">
+              <div class="w-16 h-16 rounded-lg bg-white border overflow-hidden shrink-0 relative">
+                ${o.last_one_image ? `<img id="lo-img-view" src="${o.last_one_image}" class="w-full h-full object-cover">` : `<div id="lo-img-view" class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`}
+                ${loLocked ? '' : `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex items-end justify-center"><input id="lo-img" type="file" accept="image/*" class="hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center">画像</span></label>`}
+              </div>
+              <div class="flex-1 min-w-0 space-y-2">
+                <input id="lo-name" type="text" class="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold text-sm" value="${esc(o.last_one_name || '')}" placeholder="ラストワン賞の景品名" ${loLocked ? 'disabled' : ''}>
+                <div class="flex items-center gap-2">
+                  <div class="flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white w-[130px]">
+                    <input id="lo-pts" type="number" min="0" class="flex-1 min-w-0 px-2 py-1.5 text-right font-bold text-sm outline-none" value="${o.last_one_points || 0}" ${loLocked ? 'disabled' : ''}>
+                    <span class="text-[11px] text-slate-500 font-bold px-1.5 bg-slate-50 border-l self-stretch flex items-center">pt</span>
+                  </div>
+                  <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-md border text-[11px] font-bold cursor-pointer select-none ${Number(o.last_one_exchangeable ?? 1) ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-slate-100 border-slate-200 text-slate-400'}">
+                    <input id="lo-ex" type="checkbox" class="accent-emerald-600" ${Number(o.last_one_exchangeable ?? 1) ? 'checked' : ''} ${loLocked ? 'disabled' : ''}><i class="fas fa-right-left"></i>交換${Number(o.last_one_exchangeable ?? 1) ? '可' : '不可'}
+                  </label>
+                </div>
+              </div>
+            </div>
+            <p class="text-[10px] text-slate-400 mt-2">最後の1口を引いた方に景品とは別枠で渡されます。演出には影響しませんが、還元金額・還元率には含まれます。${loLocked ? '<span class="text-fuchsia-600 font-bold ml-1">すでに確定・渡済みです。</span>' : '確定後も引き切るまでは変更できます。'}</p>` : ''}
           </div>
           <button id="save-basic" class="w-full mt-5 py-3 rounded-xl bg-slate-800 text-white font-black"><i class="fas fa-floppy-disk mr-2"></i>基本設定を保存</button>
           ${o.id && editable ? `<button id="publish-btn" class="w-full mt-3 py-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black text-lg"><i class="fas fa-rocket mr-2"></i>設定完了(番号を確定して公開)</button>
@@ -324,13 +354,15 @@
       el.className = `text-sm font-black ${sum === total ? 'text-emerald-600' : 'text-red-500'}`
       // 還元金額・還元率(1pt = 1円換算)
       const sales = price * total
-      const payout = state.prizes.reduce((a, p) => a + (Number(p.points) || 0) * (Number(p.quantity) || 0), 0)
+      const loEl = document.getElementById('lo-pts')
+      const loPts = state.current.last_one_enabled ? (Number(loEl ? loEl.value : state.current.last_one_points) || 0) : 0
+      const payout = state.prizes.reduce((a, p) => a + (Number(p.points) || 0) * (Number(p.quantity) || 0), 0) + loPts
       const rate = pct(payout, sales)
       const winQty = state.prizes.filter(p => isWinRank(p.rank)).reduce((a, p) => a + (Number(p.quantity) || 0), 0)
       const rateColor = rate > 100 ? 'text-red-600' : rate >= 80 ? 'text-amber-600' : 'text-emerald-600'
       document.getElementById('payout-box').innerHTML = `
         <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">売上想定(金額×口数)</div><div class="text-lg font-black">¥${yen(sales)}</div></div>
-        <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">還元金額(Σ pt×口数)</div><div class="text-lg font-black">${pt(payout)}<span class="text-xs text-slate-400 ml-1">pt</span></div></div>
+        <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">還元金額(Σ pt×口数${loPts ? '+ラストワン' : ''})</div><div class="text-lg font-black">${pt(payout)}<span class="text-xs text-slate-400 ml-1">pt</span></div>${loPts ? `<div class="text-[10px] text-fuchsia-600 font-bold">うちラストワン ${pt(loPts)}pt</div>` : ''}</div>
         <div class="rounded-xl border p-3 ${rate > 100 ? 'bg-red-50 border-red-300' : 'bg-slate-50'}"><div class="text-[11px] text-slate-500 font-bold">還元率</div><div class="text-lg font-black ${rateColor}">${sales ? rate.toFixed(1) : '－'}<span class="text-xs ml-0.5">%</span></div>${rate > 100 ? '<div class="text-[10px] text-red-600 font-bold">売上を超えています</div>' : ''}</div>
         <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">あたり率(演出青以上)</div><div class="text-lg font-black">${total ? pct(winQty, total).toFixed(2) : '－'}<span class="text-xs ml-0.5">%</span><span class="text-xs text-slate-400 ml-1">${yen(winQty)}口</span></div></div>`
       // 各行の小計・出現率
@@ -343,6 +375,28 @@
     updateQtyCheck()
     document.getElementById('o-total').oninput = updateQtyCheck
     document.getElementById('o-price').oninput = updateQtyCheck
+
+    // ラストワン賞
+    const syncLastOne = () => {
+      const n = document.getElementById('lo-name'); if (n) state.current.last_one_name = n.value
+      const p = document.getElementById('lo-pts'); if (p) state.current.last_one_points = Number(p.value) || 0
+      const x = document.getElementById('lo-ex'); if (x) state.current.last_one_exchangeable = x.checked ? 1 : 0
+    }
+    app.querySelectorAll('.lo-toggle').forEach(b => b.onclick = () => { syncLastOne(); state.current.last_one_enabled = Number(b.dataset.v); keepBasicInputs(); renderEditor() })
+    const loPtsEl = document.getElementById('lo-pts'); if (loPtsEl) loPtsEl.oninput = updateQtyCheck
+    const loEx = document.getElementById('lo-ex'); if (loEx) loEx.onchange = () => { syncLastOne(); keepBasicInputs(); renderEditor() }
+    const loImg = document.getElementById('lo-img')
+    if (loImg) loImg.onchange = async e => {
+      if (!e.target.files[0]) return
+      state.current.last_one_image = await fileToDataUrl(e.target.files[0], 700)
+      document.getElementById('lo-img-view').outerHTML = `<img id="lo-img-view" src="${state.current.last_one_image}" class="w-full h-full object-cover">`
+    }
+    // 再描画前に未保存の基本入力をstateに退避
+    function keepBasicInputs() {
+      state.current.name = document.getElementById('o-name').value
+      state.current.price_per_ticket = Number(document.getElementById('o-price').value) || 0
+      state.current.total_tickets = Number(document.getElementById('o-total').value) || 0
+    }
 
     // サムネアップロード
     document.getElementById('o-thumb').onchange = async e => {
@@ -359,6 +413,15 @@
         thumbnail: state.current.thumbnail,
         price_per_ticket: Number(document.getElementById('o-price').value) || 0,
         total_tickets: Number(document.getElementById('o-total').value) || 0
+      }
+      if (!loLocked) {
+        syncLastOne()
+        payload.last_one_enabled = state.current.last_one_enabled ? 1 : 0
+        payload.last_one_name = state.current.last_one_name || ''
+        payload.last_one_image = state.current.last_one_image || null
+        payload.last_one_points = Number(state.current.last_one_points) || 0
+        payload.last_one_exchangeable = state.current.last_one_exchangeable ? 1 : 0
+        if (payload.last_one_enabled && !payload.last_one_name.trim()) return toast('ラストワン賞の景品名を入力してください', true)
       }
       try {
         if (state.current.id) {

@@ -232,6 +232,7 @@ body { font-family: 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', sans-serif; }
 /* ===== 数字グリッド(白基調・タッチ最適化)===== */
 .numgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 8px; touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .numgrid.painting { touch-action: none; }
+.numgrid.locked { pointer-events: none; opacity: .6; filter: saturate(.6); transition: opacity .15s; }
 .numcell {
   aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
   border-radius: 12px; font-weight: 800; cursor: pointer; user-select: none; -webkit-user-select: none;

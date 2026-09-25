@@ -81,6 +81,14 @@ const normRank = (r: any) => { const n = Number(r) || 0; return n <= 1 ? 0 : Mat
 const kindOf = (rank: number) => (rank >= 2 ? 'win' : 'lose')
 const normPoints = (p: any) => Math.max(0, Math.floor(Number(p) || 0))
 const normBool = (v: any, def = 1) => (v === undefined || v === null ? def : (v ? 1 : 0))
+// ラストワン賞の入力正規化
+const normLastOne = (b: any) => ({
+  enabled: normBool(b?.last_one_enabled, 0),
+  name: String(b?.last_one_name ?? '').trim().slice(0, 100) || null,
+  image: b?.last_one_image ? String(b.last_one_image) : null,
+  points: normPoints(b?.last_one_points),
+  exchangeable: normBool(b?.last_one_exchangeable, 1)
+})
 // タグ: 配列 or カンマ/空白区切り文字列 → 正規化したカンマ区切り(重複除去・最大20個・各30文字)
 const normTags = (t: any): string => {
   const arr = Array.isArray(t) ? t : String(t ?? '').split(/[,、\s]+/)
@@ -158,12 +166,15 @@ app.get('/api/admin/oripas', async (c) => {
 
 app.post('/api/admin/oripas', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
-  const { name, thumbnail, price_per_ticket, total_tickets } = await c.req.json()
+  const body = await c.req.json()
+  const { name, thumbnail, price_per_ticket, total_tickets } = body
   const total = Number(total_tickets) || 0
   if (!name) return c.json({ error: 'オリパ名は必須です' }, 400)
   if (total < 1 || total > MAX_TOTAL) return c.json({ error: `総口数は1〜${MAX_TOTAL}で指定してください` }, 400)
-  const r = await c.env.DB.prepare('INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status) VALUES (?,?,?,?,\'draft\')')
-    .bind(name, thumbnail || null, Number(price_per_ticket) || 0, total).run()
+  const lo = normLastOne(body)
+  if (lo.enabled && !lo.name) return c.json({ error: 'ラストワン賞の景品名を入力してください' }, 400)
+  const r = await c.env.DB.prepare('INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable) VALUES (?,?,?,?,\'draft\',?,?,?,?,?)')
+    .bind(name, thumbnail || null, Number(price_per_ticket) || 0, total, lo.enabled, lo.name, lo.image, lo.points, lo.exchangeable).run()
   return c.json({ id: r.meta.last_row_id })
 })
 
@@ -172,12 +183,22 @@ app.put('/api/admin/oripas/:id', async (c) => {
   const id = Number(c.req.param('id'))
   const o = await c.env.DB.prepare('SELECT * FROM oripas WHERE id=?').bind(id).first<any>()
   if (!o) return c.json({ error: 'not found' }, 404)
-  const { name, thumbnail, price_per_ticket, total_tickets } = await c.req.json()
-  if (total_tickets !== undefined && o.status !== 'draft') return c.json({ error: '公開確定後は総口数を変更できません' }, 400)
+  const body = await c.req.json()
+  const { name, thumbnail, price_per_ticket, total_tickets } = body
+  if (total_tickets !== undefined && o.status !== 'draft' && Number(total_tickets) !== o.total_tickets) return c.json({ error: '公開確定後は総口数を変更できません' }, 400)
   const total = total_tickets !== undefined ? Number(total_tickets) : o.total_tickets
   if (total < 1 || total > MAX_TOTAL) return c.json({ error: `総口数は1〜${MAX_TOTAL}` }, 400)
-  await c.env.DB.prepare('UPDATE oripas SET name=COALESCE(?,name), thumbnail=COALESCE(?,thumbnail), price_per_ticket=COALESCE(?,price_per_ticket), total_tickets=? WHERE id=?')
-    .bind(name ?? null, thumbnail ?? null, price_per_ticket ?? null, total, id).run()
+  const stmts = [c.env.DB.prepare('UPDATE oripas SET name=COALESCE(?,name), thumbnail=COALESCE(?,thumbnail), price_per_ticket=COALESCE(?,price_per_ticket), total_tickets=? WHERE id=?')
+    .bind(name ?? null, thumbnail ?? null, price_per_ticket ?? null, total, id)]
+  // ラストワン賞(引き切り前は確定後でも変更可。すでに渡された後は変更不可)
+  if (body.last_one_enabled !== undefined) {
+    if (o.last_one_session_id) return c.json({ error: 'ラストワン賞はすでに確定しているため変更できません' }, 400)
+    const lo = normLastOne(body)
+    if (lo.enabled && !lo.name) return c.json({ error: 'ラストワン賞の景品名を入力してください' }, 400)
+    stmts.push(c.env.DB.prepare('UPDATE oripas SET last_one_enabled=?, last_one_name=?, last_one_image=?, last_one_points=?, last_one_exchangeable=? WHERE id=?')
+      .bind(lo.enabled, lo.name, lo.image, lo.points, lo.exchangeable, id))
+  }
+  await c.env.DB.batch(stmts)
   return c.json({ ok: true })
 })
 
@@ -201,8 +222,8 @@ app.post('/api/admin/oripas/:id/duplicate', async (c) => {
   if (!o) return c.json({ error: 'not found' }, 404)
   const body = await c.req.json().catch(() => ({}))
   const name = String(body?.name || `${o.name} のコピー`).slice(0, 100)
-  const r = await c.env.DB.prepare("INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status) VALUES (?,?,?,?,'draft')")
-    .bind(name, o.thumbnail, o.price_per_ticket, o.total_tickets).run()
+  const r = await c.env.DB.prepare("INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable) VALUES (?,?,?,?,'draft',?,?,?,?,?)")
+    .bind(name, o.thumbnail, o.price_per_ticket, o.total_tickets, o.last_one_enabled ?? 0, o.last_one_name ?? null, o.last_one_image ?? null, o.last_one_points ?? 0, o.last_one_exchangeable ?? 1).run()
   const newId = r.meta.last_row_id as number
   const prizes = (await c.env.DB.prepare('SELECT * FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(id).all<any>()).results
   if (prizes.length) {
@@ -249,6 +270,7 @@ app.post('/api/admin/oripas/:id/publish', async (c) => {
   if (prizes.length === 0) return c.json({ error: '景品が設定されていません' }, 400)
   const sum = prizes.reduce((s: number, p: any) => s + p.quantity, 0)
   if (sum !== o.total_tickets) return c.json({ error: `景品口数の合計(${sum})が総口数(${o.total_tickets})と一致しません` }, 400)
+  if (o.last_one_enabled && !o.last_one_name) return c.json({ error: 'ラストワン賞が「あり」ですが景品名が未設定です' }, 400)
 
   // build & shuffle assignment
   const arr = new Uint16Array(o.total_tickets)
@@ -434,13 +456,22 @@ app.post('/api/oripas/:id/draw', async (c) => {
     return c.json({ error: `抽選処理エラー: ${msg}` }, 500)
   }
 
-  // mark finished if all drawn
+  // mark finished if all drawn / ラストワン賞の付与(最後の1口を含むセッションに1回だけ)
+  let lastOne: any = null
   const cnt = await c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM drawn_numbers WHERE oripa_id=?').bind(id).first<any>()
   if ((cnt?.cnt ?? 0) >= o.total_tickets) {
     await c.env.DB.prepare("UPDATE oripas SET status='finished' WHERE id=?").bind(id).run()
+    if (o.last_one_enabled && o.last_one_name) {
+      // 競合しても一度だけ付与されるよう last_one_session_id IS NULL 条件で更新
+      const up = await c.env.DB.prepare('UPDATE oripas SET last_one_session_id=? WHERE id=? AND last_one_session_id IS NULL').bind(sessionId, id).run()
+      if ((up.meta.changes ?? 0) > 0) {
+        lastOne = { name: o.last_one_name, image: o.last_one_image ?? null, points: o.last_one_points ?? 0, exchangeable: o.last_one_exchangeable ?? 1 }
+        await c.env.DB.prepare('UPDATE draw_sessions SET last_one=? WHERE id=?').bind(JSON.stringify({ ...lastOne, image: undefined }), sessionId).run()
+      }
+    }
   }
 
-  return c.json({ sessionId, results, bestRank, oripaName: o.name })
+  return c.json({ sessionId, results, bestRank, oripaName: o.name, lastOne })
 })
 
 // ---------- 演出動画(FX videos) ----------
@@ -602,7 +633,12 @@ app.get('/api/sessions/:id', async (c) => {
   const prizes = (await c.env.DB.prepare('SELECT idx,image,points,exchangeable FROM oripa_prizes WHERE oripa_id=?').bind(s.oripa_id).all<any>()).results
   const byIdx = new Map<number, any>(prizes.map((p: any) => [p.idx, p]))
   for (const r of results) { const p = byIdx.get(r.prizeIdx); r.image = p?.image ?? null; if (r.points === undefined) r.points = p?.points ?? 0; if (r.exchangeable === undefined) r.exchangeable = p?.exchangeable ?? 1 }
-  return c.json({ session: { ...s, results } })
+  let lastOne: any = null
+  if (s.last_one) {
+    try { lastOne = JSON.parse(s.last_one) } catch { lastOne = null }
+    if (lastOne) { const o = await c.env.DB.prepare('SELECT last_one_image FROM oripas WHERE id=?').bind(s.oripa_id).first<any>(); lastOne.image = o?.last_one_image ?? null }
+  }
+  return c.json({ session: { ...s, results, lastOne } })
 })
 
 export default app

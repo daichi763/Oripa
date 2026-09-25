@@ -21,6 +21,7 @@
 - **景品の自由な並び替え**(ドラッグ&ドロップ・▲▼・ランク/ポイント/口数/名前でのソート)。この順序が実施画面の表示順
 - **景品リスト**(旧カタログ・統合)— 名前/画像/演出ランク/ポイント/**タグ**を登録し再利用。**名前・タグの検索(複数語AND・かな正規化)・ランク絞り込み・並び替え**、オリパへの**複数選択追加**
 - **景品ごとのポイント交換 可/不可**(v10)— 景品構成行・景品リスト・追加モーダルで切替。交換不可の景品は実施画面の結果で「交換不可」表示
+- **ラストワン賞**(v11)— 基本設定で「あり/なし」を選択し、景品名・画像・ポイント・交換可否を別枠で設定。最後の1口を含む抽選セッションに1回だけ付与され、結果画面・履歴にバナー表示。演出には無関係だが還元金額・還元率には含まれる。確定後も引き切るまでは変更可(渡済みはロック)。複製時は設定を引き継ぎ、渡済み状态はリセット
 - **オリパ複製**(v10)— 一覧の「複製」ボタンで名前を指定して下書きとして複製(景品構成・ポイント・タグ・交換可否・サムネもコピー、抽選状況はリセット)
 - 一覧のボタンは「公開」「非公開」表記(v10)。景品構成行は2段レイアウトで枠ずれを解消
 - 設定完了(公開)時に全番号へランダムに景品を確定割当
@@ -45,7 +46,8 @@
   - **結果画面「演出をもう一度」**: 抽選時に再生した同じ動画を再再生(履歴詳細からも「演出を再生」可)
   - 結果画面はあたり/ハズレを分けず**全結果のみ**を表示(カード内の「あたり/ハズレ」文言なし・枠色とランクバッジのみで区別)
 - オリパ詳細画面はオリパ名・1口単価・合計口数・残り口数のみ表示(景品チップは非表示)
-- **ポイント交換チェック(v10)**: 結果画面・履歴詳細で、交換可の景品カードをタップしてチェック → 画面下部バーに**選択数と合計pt**をリアルタイム表示。「まとめてチェック」で全交換可景品を一括選択/「すべて解除」で解除
+- **残り分ランダムの連打防止(v11)**: 押した瞬間にボタン・番号グリッドをロックし、番号が選ばれたら解除(選択後は再選択・解除可)。ボタン文字は白
+- **ポイント交換チェック(v10)**: ラストワン賞も交換可なら選択対象に含まれる。: 結果画面・履歴詳細で、交換可の景品カードをタップしてチェック → 画面下部バーに**選択数と合計pt**をリアルタイム表示。「まとめてチェック」で全交換可景品を一括選択/「すべて解除」で解除
 - UI効果音(タップ・選択・OK・エラー)は維持。ポーカー用効果音は削除
 - まとめて結果表示(あたり強調)→ 履歴から再確認可能
 
@@ -73,6 +75,7 @@
   - `catalog_items.points` / `oripa_prizes.points`(v8追加)— 景品ポイント(1pt=1円換算)
   - `catalog_items.tags` / `oripa_prizes.tags`(v8追加)— タグ(カンマ区切り・検索対象)
   - `catalog_items.exchangeable` / `oripa_prizes.exchangeable`(v10追加・migration 0005)— ポイント交換可否(1=可/0=不可)
+  - `oripas.last_one_enabled / last_one_name / last_one_image / last_one_points / last_one_exchangeable / last_one_session_id`、`draw_sessions.last_one`(v11追加・migration 0006)— ラストワン賞設定と付与記録
   - `fx_videos`(新規) — 演出動画メタ(rank / title / r2_key / content_type / size / duration / poster / enabled / sort_order)
 - **R2キー**: `fx/rank{N}/{timestamp}-{rand}.{ext}`
 
@@ -81,10 +84,10 @@
 |---|---|
 | `GET /` / `GET /admin` | 実施画面 / 設定画面 |
 | `POST /api/auth/verify` | パスワード検証 `{password, scope}` |
-| `GET/POST/PUT/DELETE /api/admin/oripas...` | オリパCRUD(要 `x-admin-pass`) |
+| `GET/POST/PUT/DELETE /api/admin/oripas...` | オリパCRUD(要 `x-admin-pass`)。POST/PUTで `last_one_*` も受付 |
 | `POST /api/admin/oripas/:id/publish` | 番号確定+公開 |
 | **`POST /api/admin/oripas/:id/duplicate`** | オリパ複製 `{name?}` → `{id}`(下書き) |
-| `GET /api/oripas` / `/api/oripas/:id` / `/range` / `/random` / `POST /draw` | 実施画面用 |
+| `GET /api/oripas` / `/api/oripas/:id` / `/range` / `/random` / `POST /draw` | 実施画面用。`draw` の応答に `lastOne`(付与時のみ) |
 | `GET /api/sessions` / `/api/sessions/:id` | 履歴 |
 | **`GET /api/fx/videos`** | 有効な演出動画一覧(公開) |
 | **`GET /api/fx/videos/:id/stream`** | 動画配信(Range対応) |
