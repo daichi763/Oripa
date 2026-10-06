@@ -627,7 +627,7 @@
         SFX.ok()
         const pts = (data.tickets.items || []).find(t => t.kind === 'points')
         const others = (data.tickets.items || []).filter(t => t.kind !== 'points').length
-        toast(`チケットを${data.tickets.count}枚印刷します${pts ? `(ポイント割引 ${ptf(pts.points)}pt ×1` : ''}${pts && others ? ` + 景品 ${others}枚)` : pts ? ')' : ''}。プリンターをご確認ください`)
+        toast(`チケットを${data.tickets.count}枚印刷します${pts ? `(割引チケット ${ptf(pts.points)}pt ×1` : ''}${pts && others ? ` + 景品 ${others}枚)` : pts ? ')' : ''}。プリンターをご確認ください`)
         // 印刷済み表示に切替(選択も確定して変更不可に)
         if (obj._rerender) obj._rerender()
       } catch (e) {

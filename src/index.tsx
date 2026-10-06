@@ -160,7 +160,7 @@ app.get('/api/tickets/available', async (c) => {
 })
 // ① 発行内容の確定+ロック(1セッション1回)。ブラウザはこの items をそのまま印刷APIへ送る
 // body: { exchangeNumbers: number[], exchangeLastOne: boolean }
-//  - 選択された(ポイント交換する)景品 → 合計ptを「ポイント割引チケット」1枚にまとめる
+//  - 選択された(ポイント交換する)景品 → 合計ptを「割引チケット」(等級=割引チケット / 景品名=○点分)1枚にまとめる
 //  - それ以外の景品 → 1つずつチケット
 app.post('/api/sessions/:id/tickets/prepare', async (c) => {
   const id = Number(c.req.param('id'))
@@ -193,8 +193,8 @@ app.post('/api/sessions/:id/tickets/prepare', async (c) => {
   if (exLast && isEx(lastOne)) { total += Number(lastOne.points || 0); names.push(`ラストワン賞 ${lastOne.name}`) }
   const exCount = exchanged.length + (exLast && isEx(lastOne) ? 1 : 0)
   if (exCount > 0) {
-    items.push({ prize_rank: 'ポイント交換', prize_name: `ポイント割引チケット(${exCount}点分)`.slice(0, 60), points: total, lottery_name: lottery, external_ref: `oripa-s${id}-points`, note: names.join('、').slice(0, 100) })
-    meta.push({ kind: 'points', name: `ポイント割引チケット(${exCount}点分)`, points: total, count: exCount, numbers: exchanged.map(r => Number(r.number)), lastOne: exLast && isEx(lastOne) })
+    items.push({ prize_rank: '割引チケット', prize_name: `${exCount}点分`, points: total, lottery_name: lottery, external_ref: `oripa-s${id}-points`, note: names.join('、').slice(0, 100) })
+    meta.push({ kind: 'points', name: `割引チケット(${exCount}点分)`, points: total, count: exCount, numbers: exchanged.map(r => Number(r.number)), lastOne: exLast && isEx(lastOne) })
   }
   for (const r of results) {
     if (exNums.has(Number(r.number)) && isEx(r)) continue
