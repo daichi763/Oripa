@@ -1290,8 +1290,54 @@
         <button id="save-pass" class="w-full py-3 rounded-xl bg-slate-800 text-white font-black">保存</button>
         <hr class="my-6">
         <button id="logout" class="w-full py-3 rounded-xl bg-red-50 text-red-600 font-black">ログアウト</button>
+      </div>
+      <div class="bg-white rounded-2xl shadow p-6 max-w-lg mt-6">
+        <h3 class="font-black mb-1"><i class="fas fa-print mr-2 text-indigo-600"></i>当選チケット印刷連携</h3>
+        <p class="text-xs text-slate-500 mb-4">結果画面の「チケットを印刷」で、ポイント交換分は合計ptを割引チケット1枚、その他の景品は1つずつ店頭プリンターで印刷します。APIキーはサーバー側にのみ保存され、画面には表示されません。</p>
+        <div id="tk-status" class="text-sm font-bold mb-3 text-slate-500">読み込み中…</div>
+        <label class="flex items-center gap-2 mb-3 font-bold text-sm"><input id="tk-enabled" type="checkbox" class="accent-indigo-600 w-4 h-4">チケット印刷を有効にする</label>
+        <label class="block mb-3"><span class="text-sm font-bold text-slate-600">APIキー</span>
+          <input id="tk-key" type="password" autocomplete="new-password" class="w-full mt-1 px-3 py-2.5 rounded-lg border" placeholder="変更する場合のみ入力"></label>
+        <label class="block mb-3"><span class="text-sm font-bold text-slate-600">プリンターID</span>
+          <input id="tk-printer" type="text" class="w-full mt-1 px-3 py-2.5 rounded-lg border" placeholder="store1-reg1"></label>
+        <label class="block mb-4"><span class="text-sm font-bold text-slate-600">印刷システムURL</span>
+          <input id="tk-base" type="text" class="w-full mt-1 px-3 py-2.5 rounded-lg border text-xs" placeholder="https://..."></label>
+        <div class="flex gap-2">
+          <button id="tk-save" class="flex-1 py-3 rounded-xl bg-indigo-600 text-white font-black"><i class="fas fa-floppy-disk mr-2"></i>保存</button>
+          <button id="tk-test" class="flex-1 py-3 rounded-xl bg-white border-2 border-indigo-300 text-indigo-700 font-black"><i class="fas fa-print mr-2"></i>テスト印刷</button>
+        </div>
       </div>`, 'settings')
     bindNav()
+    // チケット連携設定
+    const loadTk = async () => {
+      try {
+        const { data } = await api.get('/api/admin/ticket-config')
+        document.getElementById('tk-enabled').checked = !!data.enabled
+        document.getElementById('tk-printer').value = data.printer || ''
+        document.getElementById('tk-base').value = data.base || ''
+        document.getElementById('tk-status').innerHTML = data.hasKey
+          ? `<span class="text-emerald-600"><i class="fas fa-circle-check mr-1"></i>APIキー設定済み${data.keyFromEnv ? '(環境変数)' : ''}</span>${data.enabled ? '' : ' <span class="text-slate-400">/ 現在無効</span>'}`
+          : '<span class="text-red-500"><i class="fas fa-triangle-exclamation mr-1"></i>APIキー未設定(印刷ボタンは表示されません)</span>'
+      } catch (e) { document.getElementById('tk-status').textContent = errMsg(e) }
+    }
+    loadTk()
+    document.getElementById('tk-save').onclick = async () => {
+      const key = document.getElementById('tk-key').value.trim()
+      try {
+        await api.put('/api/admin/ticket-config', { enabled: document.getElementById('tk-enabled').checked, printer: document.getElementById('tk-printer').value, base: document.getElementById('tk-base').value, key: key || undefined })
+        document.getElementById('tk-key').value = ''
+        toast('チケット連携設定を保存しました'); loadTk()
+      } catch (e) { toast(errMsg(e), true) }
+    }
+    document.getElementById('tk-test').onclick = async function () {
+      if (this.dataset.busy) return
+      this.dataset.busy = '1'; this.classList.add('opacity-60')
+      try {
+        const { data } = await api.post('/api/admin/ticket-config/test', {}, { timeout: 60000 })
+        toast(`テストチケットを発行しました(No.${data.code})。プリンターをご確認ください`)
+      } catch (e) { toast(errMsg(e), true) }
+      finally { delete this.dataset.busy; this.classList.remove('opacity-60') }
+    }
     document.getElementById('save-pass').onclick = async () => {
       const na = document.getElementById('new-admin').value.trim()
       const nd = document.getElementById('new-draw').value.trim()

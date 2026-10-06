@@ -13,8 +13,10 @@
     sortMode: 'asc',     // asc | remain
     lastResult: null,
     drawing: false,
-    randomBusy: false
+    randomBusy: false,
+    ticketsAvailable: false  // チケット印刷連携が設定済みか
   }
+  axios.get('/api/tickets/available').then(r => { state.ticketsAvailable = !!r.data.available }).catch(() => { })
   const yen = n => Number(n || 0).toLocaleString('ja-JP')
   const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]))
   // 白背景で見える表示色(白ランクはグレー化)
@@ -527,20 +529,34 @@
   }
   const exchPoints = (results, lo, k) => Number((k === LO_KEY ? lo : results[k]).points || 0)
   // ポイント交換の選択バー(結果画面/履歴詳細 共通)
-  function exchangeBarHtml(results, selected, lo = null) {
+  // チケット印刷ボタン(印刷済みなら状態表示)。「まとめてチェック」を押すか景品をタップした後に表示
+  function ticketBtnHtml(obj, visible) {
+    if (!state.ticketsAvailable) return ''
+    if (obj.tickets && obj.tickets.count !== undefined) return `<span id="ticket-done" class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-100 border border-slate-300 text-slate-600 font-bold text-sm"><i class="fas fa-circle-check text-emerald-500"></i>チケット印刷済み(${obj.tickets.count}枚)</span>`
+    return `<button id="ticket-btn" class="px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-black text-sm shadow ${visible ? '' : 'hidden'}"><i class="fas fa-print mr-2"></i>チケットを印刷</button>`
+  }
+  function exchangeBarHtml(results, selected, lo = null, obj = null) {
     const exIdx = exchKeys(results, lo)
-    if (exIdx.length === 0) return ''
+    const printed = !!(obj && obj.tickets && obj.tickets.count !== undefined)
+    if (exIdx.length === 0) {
+      // 交換可の景品が無い場合も、印刷が使えるならボタンだけ表示
+      if (!state.ticketsAvailable || !obj) return ''
+      return `<div id="exch-bar" class="flex items-center justify-end gap-4 px-6 py-3 bg-slate-50 border-b border-slate-200">${ticketBtnHtml(obj, true)}</div>`
+    }
     const total = exIdx.filter(i => selected.has(i)).reduce((a, i) => a + exchPoints(results, lo, i), 0)
     const allSel = exIdx.every(i => selected.has(i))
     return `<div id="exch-bar" class="flex items-center justify-between gap-4 px-6 py-3 bg-emerald-50 border-b border-emerald-200 flex-wrap">
       <div class="flex items-center gap-3 flex-wrap">
         <span class="font-black text-emerald-800"><i class="fas fa-right-left mr-2"></i>ポイント交換</span>
-        <span class="text-sm text-emerald-700">交換する景品をタップして選択(交換可 ${exIdx.length}枚)</span>
-        <button id="exch-all" class="px-4 py-2 rounded-lg bg-white border border-emerald-400 text-emerald-700 font-bold text-sm">${allSel ? '<i class="fas fa-square mr-1"></i>すべて解除' : '<i class="fas fa-check-double mr-1"></i>まとめてチェック'}</button>
+        <span class="text-sm text-emerald-700">${printed ? '印刷済みのため変更できません' : `交換する景品をタップして選択(交換可 ${exIdx.length}枚)`}</span>
+        ${printed ? '' : `<button id="exch-all" class="px-4 py-2 rounded-lg bg-white border border-emerald-400 text-emerald-700 font-bold text-sm">${allSel ? '<i class="fas fa-square mr-1"></i>すべて解除' : '<i class="fas fa-check-double mr-1"></i>まとめてチェック'}</button>`}
       </div>
-      <div class="text-right">
-        <span class="text-sm text-emerald-700 font-bold mr-2">選択 <span id="exch-count">${exIdx.filter(i => selected.has(i)).length}</span>枚 / 合計</span>
-        <span id="exch-total" class="text-3xl font-black text-emerald-700">${ptf(total)}</span><span class="text-emerald-700 font-bold ml-1">pt</span>
+      <div class="flex items-center gap-4">
+        <div class="text-right">
+          <span class="text-sm text-emerald-700 font-bold mr-2">選択 <span id="exch-count">${exIdx.filter(i => selected.has(i)).length}</span>枚 / 合計</span>
+          <span id="exch-total" class="text-3xl font-black text-emerald-700">${ptf(total)}</span><span class="text-emerald-700 font-bold ml-1">pt</span>
+        </div>
+        ${obj ? ticketBtnHtml(obj, !!obj._touched) : ''}
       </div>
     </div>`
   }
@@ -562,19 +578,61 @@
     const tot = document.getElementById('exch-total'); if (tot) { tot.textContent = ptf(total); tot.classList.remove('pop'); void tot.offsetWidth; tot.classList.add('pop') }
     const all = document.getElementById('exch-all'); if (all) all.innerHTML = exIdx.every(i => selected.has(i)) ? '<i class="fas fa-square mr-1"></i>すべて解除' : '<i class="fas fa-check-double mr-1"></i>まとめてチェック'
   }
-  function bindExchange(results, selected, lo = null) {
-    app.querySelectorAll('.result-card[data-ex="1"]').forEach(card => card.onclick = () => {
-      const i = card.id === 'lastone-card' ? LO_KEY : Number(card.dataset.i)
-      selected.has(i) ? selected.delete(i) : selected.add(i)
-      SFX.select(); updateExchangeUI(results, selected, lo)
-    })
-    const all = document.getElementById('exch-all')
-    if (all) all.onclick = () => {
-      const exIdx = exchKeys(results, lo)
-      const allSel = exIdx.every(i => selected.has(i))
-      exIdx.forEach(i => allSel ? selected.delete(i) : selected.add(i))
-      SFX.ok(); updateExchangeUI(results, selected, lo)
+  function bindExchange(results, selected, lo = null, obj = null) {
+    const printed = !!(obj && obj.tickets && obj.tickets.count !== undefined)
+    const reveal = () => { if (obj) obj._touched = true; const tb = document.getElementById('ticket-btn'); if (tb) tb.classList.remove('hidden') }
+    if (!printed) {
+      app.querySelectorAll('.result-card[data-ex="1"]').forEach(card => card.onclick = () => {
+        const i = card.id === 'lastone-card' ? LO_KEY : Number(card.dataset.i)
+        selected.has(i) ? selected.delete(i) : selected.add(i)
+        SFX.select(); updateExchangeUI(results, selected, lo); reveal()
+      })
+      const all = document.getElementById('exch-all')
+      if (all) all.onclick = () => {
+        const exIdx = exchKeys(results, lo)
+        const allSel = exIdx.every(i => selected.has(i))
+        exIdx.forEach(i => allSel ? selected.delete(i) : selected.add(i))
+        SFX.ok(); updateExchangeUI(results, selected, lo); reveal()
+      }
     }
+    if (obj && obj._touched) reveal()
+    bindTicketBtn(results, selected, lo, obj)
+  }
+  // チケット印刷: 1セッション1回。押した瞬間にロックし、成功したら「印刷済み」表示に置き換え(失敗時のみ再試行可)
+  function bindTicketBtn(results, selected, lo, obj) {
+    const btn = document.getElementById('ticket-btn')
+    if (!btn || !obj) return
+    const sessionId = obj.sessionId || obj.id
+    const doPrint = async () => {
+      if (btn.dataset.busy || obj._printing) return
+      btn.dataset.busy = '1'; obj._printing = true
+      btn.disabled = true; btn.classList.add('opacity-60', 'pointer-events-none')
+      btn.innerHTML = '<i class="fas fa-circle-notch fa-spin mr-2"></i>印刷中…'
+      SFX.tap()
+      lockScreen('チケットを発行中…')
+      try {
+        const exchangeNumbers = [...selected].filter(k => k !== LO_KEY).map(i => results[i].number)
+        const exchangeLastOne = selected.has(LO_KEY)
+        const { data } = await axios.post(`/api/sessions/${sessionId}/tickets`, { exchangeNumbers, exchangeLastOne }, { timeout: 60000 })
+        obj.tickets = data.tickets
+        SFX.ok()
+        const pts = (data.tickets.items || []).find(t => t.kind === 'points')
+        const others = (data.tickets.items || []).filter(t => t.kind !== 'points').length
+        toast(`チケットを${data.tickets.count}枚印刷します${pts ? `(ポイント割引 ${ptf(pts.points)}pt ×1` : ''}${pts && others ? ` + 景品 ${others}枚)` : pts ? ')' : ''}。プリンターをご確認ください`)
+        // 印刷済み表示に切替(選択も確定して変更不可に)
+        if (obj._rerender) obj._rerender()
+      } catch (e) {
+        toast(e.response?.data?.error || (e.code === 'ECONNABORTED' ? '印刷システムから応答がありません。スタッフをお呼びください' : 'チケットの発行に失敗しました。スタッフをお呼びください'), true)
+        if (e.response?.status === 409 && obj._rerender) {
+          // すでに印刷済み → 最新状態を取り直す
+          try { const { data } = await axios.get(`/api/sessions/${sessionId}`); obj.tickets = data.session.tickets } catch (err) { }
+          obj._rerender(); return
+        }
+        btn.disabled = false; btn.classList.remove('opacity-60', 'pointer-events-none'); btn.innerHTML = '<i class="fas fa-print mr-2"></i>チケットを印刷(再試行)'
+      } finally { unlockScreen(); delete btn.dataset.busy; obj._printing = false }
+    }
+    btn.addEventListener('pointerdown', e => { e.preventDefault(); doPrint() })
+    btn.addEventListener('click', e => { e.preventDefault(); doPrint() })
   }
 
   // 結果の表示順: ポイント高い順 → 演出ランク高い順 → 番号順(一度だけソートして交換選択のindexを安定させる)
@@ -601,7 +659,7 @@
           </div>
           <button id="replay-btn" class="shrink-0 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black text-lg ${canReplay ? '' : 'opacity-40 pointer-events-none'}"><i class="fas fa-film mr-2"></i>演出をもう一度</button>
         </header>
-        ${exchangeBarHtml(res.results, res._exch || (res._exch = new Set()), res.lastOne)}
+        ${exchangeBarHtml(res.results, res._exch || (res._exch = new Set()), res.lastOne, res)}
         <main id="result-main" class="flex-1 overflow-y-auto nice-scroll p-6">
           ${res.lastOne ? `<div class="mb-5">${lastOneHtml(res.lastOne, res._exch)}</div>` : ''}
           <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(res.results, { selectable: true, selected: res._exch })}</div>
@@ -612,7 +670,8 @@
         </footer>
       </div>`
     bindMute()
-    bindExchange(res.results, res._exch, res.lastOne)
+    res._rerender = () => renderResult(res)
+    bindExchange(res.results, res._exch, res.lastOne, res)
     document.getElementById('again-btn').onclick = () => { SFX.tap(); openDetail(state.current.oripa.id) }
     document.getElementById('home-btn').onclick = () => { SFX.tap(); renderList() }
     const rb = document.getElementById('replay-btn')
@@ -669,6 +728,12 @@
   }
   function renderHistoryDetail(s) {
     sortResults(s)
+    // 印刷済みなら、交換した景品の選択状態を復元して表示
+    if (s.tickets && !s._exch) {
+      s._exch = new Set()
+      const pt = (s.tickets.items || []).find(t => t.kind === 'points')
+      if (pt) { (pt.numbers || []).forEach(n => { const i = s.results.findIndex(r => r.number === n); if (i >= 0) s._exch.add(i) }); if (pt.lastOne) s._exch.add(LO_KEY) }
+    }
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full flex flex-col bg-slate-50">
@@ -681,14 +746,15 @@
           </div>
           <button id="hist-replay-btn" class="shrink-0 px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-700 text-white font-black"><i class="fas fa-film mr-2"></i>演出を再生</button>
         </header>
-        ${exchangeBarHtml(s.results, s._exch || (s._exch = new Set()), s.lastOne)}
+        ${exchangeBarHtml(s.results, s._exch || (s._exch = new Set()), s.lastOne, s)}
         <main id="result-main" class="flex-1 overflow-y-auto nice-scroll p-6">
           ${s.lastOne ? `<div class="mb-5">${lastOneHtml(s.lastOne, s._exch)}</div>` : ''}
           <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(s.results, { selectable: true, selected: s._exch })}</div>
         </main>
       </div>`
     bindMute()
-    bindExchange(s.results, s._exch, s.lastOne)
+    s._rerender = () => renderHistoryDetail(s)
+    bindExchange(s.results, s._exch, s.lastOne, s)
     document.getElementById('back-btn').onclick = () => { SFX.tap(); renderHistory() }
     const hb = document.getElementById('hist-replay-btn')
     hb.onclick = async () => {

@@ -118,6 +118,145 @@ app.post('/api/admin/password', async (c) => {
   return c.json({ ok: true })
 })
 
+// ---------- 当選チケット印刷システム連携 ----------
+// APIキーはD1の settings(サーバー側)にのみ保持。ブラウザへは「設定済みか否か」しか返さない
+const TICKET_DEFAULT_BASE = 'https://b89b0aaf-7065-4a42-a042-31b1eae60006.vip.gensparksite.com'
+const TICKET_DEFAULT_PRINTER = 'store1-reg1'
+async function ticketConfig(db: D1Database, env: any) {
+  const base = (await getSetting(db, 'ticket_api_base')) || TICKET_DEFAULT_BASE
+  const key = (env?.TICKET_API_KEY as string) || (await getSetting(db, 'ticket_api_key'))
+  const printer = (await getSetting(db, 'ticket_printer_id')) || TICKET_DEFAULT_PRINTER
+  const enabled = (await getSetting(db, 'ticket_enabled')) !== '0'
+  return { base: base.replace(/\/+$/, ''), key, printer, enabled }
+}
+// 発行(まとめて)。5xx/通信エラーは 1s→3s→10s で再送(同じ external_ref なので二重発行されない)
+async function issueTickets(cfg: { base: string; key: string; printer: string }, items: any[]) {
+  const out: any[] = []
+  for (let i = 0; i < items.length; i += 50) {
+    const chunk = items.slice(i, i + 50)
+    const waits = [0, 1000, 3000, 10000]
+    let lastErr: any = null
+    let done = false
+    for (const w of waits) {
+      if (w) await new Promise(r => setTimeout(r, w))
+      try {
+        const res = await fetch(`${cfg.base}/api/tickets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-API-Key': cfg.key },
+          body: JSON.stringify({ printer_id: cfg.printer, items: chunk }),
+          signal: AbortSignal.timeout(10000)
+        })
+        const data: any = await res.json().catch(() => ({}))
+        if (res.ok) { out.push(...(data.results || [])); done = true; break }
+        if (res.status < 500) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { fatal: true, status: res.status })
+        lastErr = new Error(`HTTP ${res.status}`)
+      } catch (e: any) {
+        if (e.fatal) throw e
+        lastErr = e
+      }
+    }
+    if (!done) throw lastErr || new Error('ticket api unavailable')
+  }
+  return out
+}
+app.get('/api/admin/ticket-config', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const cfg = await ticketConfig(c.env.DB, c.env)
+  return c.json({ base: cfg.base, printer: cfg.printer, enabled: cfg.enabled, hasKey: !!cfg.key, keyFromEnv: !!(c.env as any).TICKET_API_KEY })
+})
+app.put('/api/admin/ticket-config', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const b = await c.req.json()
+  if (b.base !== undefined) await setSetting(c.env.DB, 'ticket_api_base', String(b.base || '').trim())
+  if (b.printer !== undefined) await setSetting(c.env.DB, 'ticket_printer_id', String(b.printer || '').trim())
+  if (b.enabled !== undefined) await setSetting(c.env.DB, 'ticket_enabled', b.enabled ? '1' : '0')
+  if (typeof b.key === 'string' && b.key.trim() !== '') await setSetting(c.env.DB, 'ticket_api_key', b.key.trim())
+  if (b.clearKey) await setSetting(c.env.DB, 'ticket_api_key', '')
+  return c.json({ ok: true })
+})
+// テスト印刷(管理画面)
+app.post('/api/admin/ticket-config/test', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const cfg = await ticketConfig(c.env.DB, c.env)
+  if (!cfg.key) return c.json({ error: 'APIキーが設定されていません' }, 400)
+  try {
+    const rs = await issueTickets(cfg, [{ prize_rank: 'TEST', prize_name: '連携テスト', points: 1, lottery_name: 'オリパシステム接続テスト', external_ref: `oripa-test-${Date.now()}` }])
+    return c.json({ ok: true, code: rs[0]?.ticket?.code, jobs: rs[0]?.jobs })
+  } catch (e: any) {
+    return c.json({ error: `発行に失敗: ${e?.message || e}` }, e?.status && e.status < 500 ? 400 : 502)
+  }
+})
+// 実施画面: チケット印刷が利用可能か
+app.get('/api/tickets/available', async (c) => {
+  const cfg = await ticketConfig(c.env.DB, c.env)
+  return c.json({ available: cfg.enabled && !!cfg.key })
+})
+// 実施画面: セッションの当選チケットを印刷(1セッション1回のみ)
+// body: { exchangeNumbers: number[], exchangeLastOne: boolean }
+//  - 選択された(ポイント交換する)景品 → 合計ptを「ポイント割引チケット」1枚にまとめる
+//  - それ以外の景品 → 1つずつチケット
+app.post('/api/sessions/:id/tickets', async (c) => {
+  const id = Number(c.req.param('id'))
+  const body = await c.req.json().catch(() => ({}))
+  const s = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id=?').bind(id).first<any>()
+  if (!s) return c.json({ error: 'not found' }, 404)
+  if (s.tickets) {
+    const t = JSON.parse(s.tickets)
+    if (t.pending) return c.json({ error: '印刷処理中です。しばらくお待ちください' }, 409)
+    return c.json({ tickets: t, already: true })
+  }
+  const cfg = await ticketConfig(c.env.DB, c.env)
+  if (!cfg.enabled || !cfg.key) return c.json({ error: 'チケット印刷が設定されていません(管理画面 > 設定)' }, 400)
+  // 二重押し防止ロック(tickets IS NULL のときだけ pending を書き込む)
+  const lock = await c.env.DB.prepare("UPDATE draw_sessions SET tickets=? WHERE id=? AND tickets IS NULL").bind(JSON.stringify({ pending: true, at: Date.now() }), id).run()
+  if ((lock.meta.changes ?? 0) === 0) return c.json({ error: 'すでに印刷済み、または処理中です' }, 409)
+  try {
+    const results: any[] = JSON.parse(s.results)
+    const prizes = (await c.env.DB.prepare('SELECT idx,points,exchangeable FROM oripa_prizes WHERE oripa_id=?').bind(s.oripa_id).all<any>()).results
+    const byIdx = new Map<number, any>(prizes.map((p: any) => [p.idx, p]))
+    for (const r of results) { const p = byIdx.get(r.prizeIdx); if (r.points === undefined) r.points = p?.points ?? 0; if (r.exchangeable === undefined) r.exchangeable = p?.exchangeable ?? 1 }
+    let lastOne: any = null
+    if (s.last_one) { try { lastOne = JSON.parse(s.last_one) } catch { } }
+    const exNums = new Set<number>((Array.isArray(body.exchangeNumbers) ? body.exchangeNumbers : []).map(Number))
+    const exLast = !!body.exchangeLastOne && !!lastOne
+    const isEx = (r: any) => Number(r.exchangeable ?? 1) === 1 && Number(r.points) > 0
+    const lottery = String(s.oripa_name || '').slice(0, 40)
+    const items: any[] = []
+    const meta: any[] = []
+    // ポイント交換分 → 1枚にまとめる
+    const exchanged = results.filter(r => exNums.has(Number(r.number)) && isEx(r))
+    let total = exchanged.reduce((a, r) => a + Number(r.points || 0), 0)
+    const names = exchanged.map(r => String(r.name))
+    if (exLast && isEx(lastOne)) { total += Number(lastOne.points || 0); names.push(`ラストワン賞 ${lastOne.name}`) }
+    const exCount = exchanged.length + (exLast && isEx(lastOne) ? 1 : 0)
+    if (exCount > 0) {
+      items.push({ prize_rank: 'ポイント交換', prize_name: `ポイント割引チケット(${exCount}点分)`.slice(0, 60), points: total, lottery_name: lottery, external_ref: `oripa-s${id}-points`, note: names.join('、').slice(0, 100) })
+      meta.push({ kind: 'points', name: `ポイント割引チケット(${exCount}点分)`, points: total, count: exCount, numbers: exchanged.map(r => Number(r.number)), lastOne: exLast && isEx(lastOne) })
+    }
+    // 残り(ポイントにしない景品) → 1つずつ
+    for (const r of results) {
+      if (exNums.has(Number(r.number)) && isEx(r)) continue
+      const rankLabel = r.kind === 'win' ? ({ 2: '青', 3: '緑', 4: '赤', 5: '金', 6: '虹' } as any)[r.rank] || '' : ''
+      items.push({ prize_rank: rankLabel ? `${rankLabel}` : undefined, prize_name: String(r.name || '景品').slice(0, 60), points: isEx(r) ? Number(r.points) : null, lottery_name: lottery, external_ref: `oripa-s${id}-n${r.number}`, note: `No.${r.number}` })
+      meta.push({ kind: 'prize', number: r.number, name: r.name, points: isEx(r) ? Number(r.points) : null })
+    }
+    if (lastOne && !(exLast && isEx(lastOne))) {
+      items.push({ prize_rank: 'ラストワン賞', prize_name: String(lastOne.name || '').slice(0, 60), points: isEx(lastOne) ? Number(lastOne.points) : null, lottery_name: lottery, external_ref: `oripa-s${id}-lastone` })
+      meta.push({ kind: 'lastone', name: lastOne.name, points: isEx(lastOne) ? Number(lastOne.points) : null })
+    }
+    const rs = await issueTickets(cfg, items)
+    rs.forEach((r: any, i: number) => { if (meta[i]) { meta[i].code = r?.ticket?.code ?? null; meta[i].duplicated = !!r?.duplicated } })
+    const tickets = { printed_at: new Date().toISOString(), items: meta, count: meta.length }
+    await c.env.DB.prepare('UPDATE draw_sessions SET tickets=? WHERE id=?').bind(JSON.stringify(tickets), id).run()
+    return c.json({ tickets })
+  } catch (e: any) {
+    // 失敗 → ロック解除(再試行可能に)
+    await c.env.DB.prepare("UPDATE draw_sessions SET tickets=NULL WHERE id=?").bind(id).run()
+    const msg = e?.status === 401 ? 'チケット印刷システムの認証に失敗しました(APIキーをご確認ください)' : `チケットの発行に失敗しました。スタッフをお呼びください(${e?.message || e})`
+    return c.json({ error: msg }, 502)
+  }
+})
+
 // ---------- catalog ----------
 app.get('/api/admin/catalog', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
@@ -667,7 +806,9 @@ app.get('/api/sessions/:id', async (c) => {
     try { lastOne = JSON.parse(s.last_one) } catch { lastOne = null }
     if (lastOne) { const o = await c.env.DB.prepare('SELECT last_one_image FROM oripas WHERE id=?').bind(s.oripa_id).first<any>(); lastOne.image = o?.last_one_image ?? null }
   }
-  return c.json({ session: { ...s, results, lastOne } })
+  let tickets: any = null
+  if (s.tickets) { try { tickets = JSON.parse(s.tickets); if (tickets.pending) tickets = null } catch { tickets = null } }
+  return c.json({ session: { ...s, results, lastOne, tickets } })
 })
 
 export default app
