@@ -14,9 +14,10 @@
     lastResult: null,
     drawing: false,
     randomBusy: false,
-    ticketsAvailable: false  // チケット印刷連携が設定済みか
+    ticketsAvailable: false,  // チケット印刷連携が設定済みか
+    ticketConn: null          // {base, printer, key} ブラウザから印刷APIを直接呼ぶための接続情報
   }
-  axios.get('/api/tickets/available').then(r => { state.ticketsAvailable = !!r.data.available }).catch(() => { })
+  axios.get('/api/tickets/available').then(r => { state.ticketsAvailable = !!r.data.available; if (r.data.available) state.ticketConn = { base: r.data.base, printer: r.data.printer, key: r.data.key } }).catch(() => { })
   const yen = n => Number(n || 0).toLocaleString('ja-JP')
   const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]))
   // 白背景で見える表示色(白ランクはグレー化)
@@ -610,10 +611,18 @@
       btn.innerHTML = '<i class="fas fa-circle-notch fa-spin mr-2"></i>印刷中…'
       SFX.tap()
       lockScreen('チケットを発行中…')
+      let prepared = null
       try {
         const exchangeNumbers = [...selected].filter(k => k !== LO_KEY).map(i => results[i].number)
         const exchangeLastOne = selected.has(LO_KEY)
-        const { data } = await axios.post(`/api/sessions/${sessionId}/tickets`, { exchangeNumbers, exchangeLastOne }, { timeout: 60000 })
+        // ① サーバーで発行内容を確定+ロック
+        const prep = await axios.post(`/api/sessions/${sessionId}/tickets/prepare`, { exchangeNumbers, exchangeLastOne }, { timeout: 20000 })
+        if (prep.data.already) { obj.tickets = prep.data.tickets; if (obj._rerender) obj._rerender(); return }
+        prepared = prep.data
+        // ② ブラウザから印刷APIへ直接発行(リトライ付き)
+        const rs = await TicketClient.issue({ base: prepared.base, key: prepared.key, printer: prepared.printer }, prepared.items, { onRetry: n => { const ov = document.getElementById('screen-lock'); if (ov) ov.querySelector('div > div').textContent = `チケットを発行中…(再試行 ${n}/3)` } })
+        // ③ 結果を記録
+        const { data } = await axios.post(`/api/sessions/${sessionId}/tickets/complete`, { ok: true, results: rs.map(r => ({ code: r?.ticket?.code ?? null, duplicated: !!r?.duplicated })) }, { timeout: 20000 })
         obj.tickets = data.tickets
         SFX.ok()
         const pts = (data.tickets.items || []).find(t => t.kind === 'points')
@@ -622,7 +631,10 @@
         // 印刷済み表示に切替(選択も確定して変更不可に)
         if (obj._rerender) obj._rerender()
       } catch (e) {
-        toast(e.response?.data?.error || (e.code === 'ECONNABORTED' ? '印刷システムから応答がありません。スタッフをお呼びください' : 'チケットの発行に失敗しました。スタッフをお呼びください'), true)
+        // 印刷API呼び出しで失敗 → サーバーのロックを解除(再試行可能に)
+        if (prepared) { try { await axios.post(`/api/sessions/${sessionId}/tickets/complete`, { ok: false }) } catch (err) { } }
+        const msg = e.response?.data?.error || (e.fatal ? e.message : null) || (e.code === 'ECONNABORTED' ? '印刷システムから応答がありません。スタッフをお呼びください' : `チケットの発行に失敗しました。スタッフをお呼びください(${e.message || e})`)
+        toast(msg, true)
         if (e.response?.status === 409 && obj._rerender) {
           // すでに印刷済み → 最新状態を取り直す
           try { const { data } = await axios.get(`/api/sessions/${sessionId}`); obj.tickets = data.session.tickets } catch (err) { }

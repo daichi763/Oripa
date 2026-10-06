@@ -54,9 +54,9 @@
 
 ## 当選チケット印刷システム連携
 - 連携先: チケット印刷システム(`POST /api/tickets`、`X-API-Key` 認証、プリンターID `store1-reg1`)。仕様書: くじ当選チケット_フロント連携指示書 v1.0
-- **APIキーはサーバー側(D1 settings `ticket_api_key`、または環境変数/シークレット `TICKET_API_KEY`)にのみ保存**。ブラウザには「設定済みか」しか返さない
+- **呼び出し方式(v13.1)**: 同一ホスティング基盤(`*.gensparksite.com`)上のサイト同士はサーバー間 fetch が 522 でブロックされるため、**印刷APIは店頭タブレットのブラウザから直接呼び出す**(`public/static/ticket.js`、CORS対応済み)。APIキーはD1 settings `ticket_api_key` に保存し、`GET /api/tickets/available` / `GET /api/admin/ticket-config/connection` でブラウザへ配信する(店舗オーナー了承済み・指示書の「鍵をブラウザに置かない」規定は本件に限り変更)
 - 設定: 管理画面 > 設定 > 「当選チケット印刷連携」で 有効/無効・APIキー・プリンターID・URL を設定し、「テスト印刷」で疎通確認
-- 発行ロジック(`POST /api/sessions/:id/tickets`): まとめて発行(最大50件/回)、5xx/通信エラーは 1s→3s→10s で再送。`external_ref` は `oripa-s{sessionId}-points` / `-n{番号}` / `-lastone`
+- 発行フロー: ① `POST /api/sessions/:id/tickets/prepare` でサーバーが発行内容(items)を確定しセッションをロック → ② ブラウザが `TicketClient.issue()` で印刷APIへまとめて送信(最大50件/回、5xx/通信エラーは 1s→3s→10s 再送)→ ③ `POST /api/sessions/:id/tickets/complete` で結果記録(失敗時は `ok:false` でロック解除、3分以上pendingなら自動解除)。`external_ref` は `oripa-s{sessionId}-points` / `-n{番号}` / `-lastone`
 - 記録: `draw_sessions.tickets`(JSON: printed_at, items[kind, name, points, code...], count)。migration 0007
 
 ## 演出ランク対応表
@@ -100,9 +100,9 @@
 | `GET /api/sessions` / `/api/sessions/:id` | 履歴 |
 | **`POST /api/admin/images`** | 画像アップロード(body=バイナリ, Content-Type: image/jpeg|png|webp, 15MBまで)→ `{url}` |
 | **`GET /api/img/:name`** | 画像配信(immutableキャッシュ) |
-| **`GET/PUT /api/admin/ticket-config`**, **`POST .../test`** | チケット連携設定(鍵は返さない)・テスト印刷 |
-| **`GET /api/tickets/available`** | 実施画面: 印刷機能が使えるか |
-| **`POST /api/sessions/:id/tickets`** | 当選チケット発行 `{exchangeNumbers[], exchangeLastOne}` → `{tickets}`(1回のみ) |
+| **`GET/PUT /api/admin/ticket-config`**, **`GET .../connection`** | チケット連携設定・ブラウザ直呼び用の接続情報(テスト印刷に使用) |
+| **`GET /api/tickets/available`** | 実施画面: 印刷機能が使えるか(+接続情報) |
+| **`POST /api/sessions/:id/tickets/prepare`** / **`.../complete`** | 当選チケット発行の確定+ロック / 結果記録(1回のみ) |
 | **`GET /api/fx/videos`** | 有効な演出動画一覧(公開) |
 | **`GET /api/fx/videos/:id/stream`** | 動画配信(Range対応) |
 | **`GET /api/admin/fx/videos`** | 全動画一覧(管理) |

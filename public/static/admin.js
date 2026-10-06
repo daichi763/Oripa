@@ -1293,7 +1293,7 @@
       </div>
       <div class="bg-white rounded-2xl shadow p-6 max-w-lg mt-6">
         <h3 class="font-black mb-1"><i class="fas fa-print mr-2 text-indigo-600"></i>当選チケット印刷連携</h3>
-        <p class="text-xs text-slate-500 mb-4">結果画面の「チケットを印刷」で、ポイント交換分は合計ptを割引チケット1枚、その他の景品は1つずつ店頭プリンターで印刷します。APIキーはサーバー側にのみ保存され、画面には表示されません。</p>
+        <p class="text-xs text-slate-500 mb-4">結果画面の「チケットを印刷」で、ポイント交換分は合計ptを割引チケット1枚、その他の景品は1つずつ店頭プリンターで印刷します。※ホスティング基盤の制約でサーバー間通信ができないため、印刷APIは店頭タブレットのブラウザから直接呼び出します(APIキーはブラウザへ配信されます。店外に公開されるURLではないことをご確認ください)。</p>
         <div id="tk-status" class="text-sm font-bold mb-3 text-slate-500">読み込み中…</div>
         <label class="flex items-center gap-2 mb-3 font-bold text-sm"><input id="tk-enabled" type="checkbox" class="accent-indigo-600 w-4 h-4">チケット印刷を有効にする</label>
         <label class="block mb-3"><span class="text-sm font-bold text-slate-600">APIキー</span>
@@ -1333,9 +1333,11 @@
       if (this.dataset.busy) return
       this.dataset.busy = '1'; this.classList.add('opacity-60')
       try {
-        const { data } = await api.post('/api/admin/ticket-config/test', {}, { timeout: 60000 })
-        toast(`テストチケットを発行しました(No.${data.code})。プリンターをご確認ください`)
-      } catch (e) { toast(errMsg(e), true) }
+        // 接続情報を取得し、ブラウザから印刷APIを直接呼ぶ(サーバー間通信はブロックされるため)
+        const { data: conn } = await api.get('/api/admin/ticket-config/connection')
+        const rs = await TicketClient.issue(conn, [{ prize_rank: 'TEST', prize_name: '連携テスト', points: 1, lottery_name: 'オリパシステム接続テスト', external_ref: `oripa-test-${Date.now()}` }])
+        toast(`テストチケットを発行しました(No.${rs[0]?.ticket?.code})。プリンターをご確認ください`)
+      } catch (e) { toast(e.fatal ? e.message : errMsg(e), true) }
       finally { delete this.dataset.busy; this.classList.remove('opacity-60') }
     }
     document.getElementById('save-pass').onclick = async () => {
