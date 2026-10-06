@@ -149,6 +149,7 @@ async function issueTickets(cfg: { base: string; key: string; printer: string },
         const data: any = await res.json().catch(() => ({}))
         if (res.ok) { out.push(...(data.results || [])); done = true; break }
         if (res.status < 500) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { fatal: true, status: res.status })
+        if (res.status === 522 || res.status === 523) throw Object.assign(new Error(`印刷システムへ接続できません(HTTP ${res.status}: 同じホスティング基盤上のサイト同士はサーバー間通信がブロックされます)`), { fatal: true, status: res.status })
         lastErr = new Error(`HTTP ${res.status}`)
       } catch (e: any) {
         if (e.fatal) throw e
@@ -159,16 +160,6 @@ async function issueTickets(cfg: { base: string; key: string; printer: string },
   }
   return out
 }
-// 一時診断: 本番Workerからの外部到達性確認(管理者のみ)
-app.get('/api/admin/debug-fetch', async (c) => {
-  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
-  const u = c.req.query('u') || ''
-  const t0 = Date.now()
-  try {
-    const r = await fetch(u, { method: c.req.query('m') || 'GET', headers: { 'X-API-Key': 'dummy' }, signal: AbortSignal.timeout(15000) })
-    return c.json({ status: r.status, ms: Date.now() - t0, cfRay: r.headers.get('cf-ray'), server: r.headers.get('server'), body: (await r.text()).slice(0, 120) })
-  } catch (e: any) { return c.json({ error: String(e?.message || e), ms: Date.now() - t0 }) }
-})
 app.get('/api/admin/ticket-config', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
   const cfg = await ticketConfig(c.env.DB, c.env)
