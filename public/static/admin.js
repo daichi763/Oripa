@@ -104,6 +104,9 @@
   async function bulkDownloadImages(minRank) {
     const min = Number(minRank) || 0
     const targets = state.prizes.map((p, i) => ({ p, i })).filter(({ p }) => p.image && (min === 0 || rankOf(p.rank) >= min))
+    // ラストワン賞の画像も(設定されていれば)同梱
+    const lo = state.current
+    if (lo.last_one_enabled && lo.last_one_image) targets.push({ p: { image: lo.last_one_image, name: lo.last_one_name }, i: -1, lastOne: true })
     if (targets.length === 0) return toast('対象の画像がありません', true)
     if (typeof JSZip === 'undefined') return toast('zipライブラリの読み込みに失敗しました。ページを再読み込みしてください', true)
     const btn = document.getElementById('img-bulk-dl'); if (btn) { btn.disabled = true; btn.classList.add('opacity-60') }
@@ -111,10 +114,11 @@
     try {
       const zip = new JSZip()
       const used = new Set(); let failed = 0
-      await Promise.all(targets.map(async ({ p, i }) => {
+      await Promise.all(targets.map(async (t) => {
+        const { p, i } = t
         try {
           const blob = await fetchImageBlob(p.image)
-          let name = `${imgFilename(p, i)}.${extOf(p.image, blob)}`; let k = 2
+          let name = `${t.lastOne ? `ラストワン賞_${safeName(p.name)}` : imgFilename(p, i)}.${extOf(p.image, blob)}`; let k = 2
           while (used.has(name)) name = name.replace(/(\.\w+)$/, `_${k++}$1`); used.add(name)
           zip.file(name, blob)
         } catch (e) { failed++ }
@@ -388,8 +392,11 @@
             </div>
             ${o.last_one_enabled ? `<div class="flex gap-2 mt-3">
               <div class="w-16 h-16 rounded-lg bg-white border overflow-hidden shrink-0 relative">
-                ${o.last_one_image ? `<img id="lo-img-view" src="${o.last_one_image}" class="w-full h-full object-cover">` : `<div id="lo-img-view" class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`}
-                ${loLocked ? '' : `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex items-end justify-center"><input id="lo-img" type="file" accept="image/*" class="hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center">画像</span></label>`}
+                ${o.last_one_image
+                  ? `<button type="button" id="lo-img-view" class="w-full h-full block cursor-zoom-in relative" title="タップで拡大・ダウンロード・差し替え"><img src="${o.last_one_image}" class="w-full h-full object-cover"><span class="absolute bottom-0 inset-x-0 text-[9px] bg-black/60 text-white text-center leading-tight"><i class="fas fa-magnifying-glass-plus"></i></span></button>${loLocked ? '' : '<input id="lo-img" type="file" accept="image/*" class="hidden">'}`
+                  : loLocked
+                    ? `<div id="lo-img-view" class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`
+                    : `<label id="lo-img-view" class="absolute inset-0 cursor-pointer hover:bg-black/20 flex flex-col items-center justify-center text-slate-400"><i class="fas fa-image"></i><input id="lo-img" type="file" accept="image/*" class="hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center absolute bottom-0">画像</span></label>`}
               </div>
               <div class="flex-1 min-w-0 space-y-2">
                 <input id="lo-name" type="text" class="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold text-sm" value="${esc(o.last_one_name || '')}" placeholder="ラストワン賞の景品名" ${loLocked ? 'disabled' : ''}>
@@ -433,14 +440,14 @@
             </select>
             <span class="text-xs text-slate-400 ml-auto"><i class="fas fa-grip-vertical mr-1"></i>左端をドラッグ、または▲▼で自由に並び替え(この順序が実施画面の表示順になります)</span>
           </div>` : ''}
-          ${state.prizes.some(p => p.image) ? `<div class="flex items-center gap-2 mb-3 flex-wrap text-sm">
+          ${state.prizes.some(p => p.image) || (o.last_one_enabled && o.last_one_image) ? `<div class="flex items-center gap-2 mb-3 flex-wrap text-sm">
             <span class="font-bold text-slate-600"><i class="fas fa-images mr-1 text-indigo-500"></i>画像をまとめてダウンロード:</span>
             <select id="img-bulk-rank" class="px-2 py-1.5 rounded-lg border font-bold text-xs">
               ${[6, 5, 4, 3, 2].map(r => `<option value="${r}" ${r === 2 ? 'selected' : ''}>${RANKS[r][0]}以上</option>`).join('')}
               <option value="0">すべて(ハズレ含む)</option>
             </select>
             <button id="img-bulk-dl" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold text-xs"><i class="fas fa-file-zipper mr-1"></i>zipでダウンロード</button>
-            <span class="text-[11px] text-slate-400">タップで画像を拡大。拡大画面からダウンロード・差し替えができます</span>
+            <span class="text-[11px] text-slate-400">タップで画像を拡大。拡大画面からダウンロード・差し替えができます。ラストワン賞の画像も同梱されます</span>
           </div>` : ''}
           <div class="flex items-center gap-2 px-2.5 text-[10px] text-slate-400 font-bold">
             <span class="${editable ? 'w-[68px]' : 'w-[80px]'} shrink-0">${editable ? '並替 / 画像' : '# / 画像'}</span><span class="flex-1 min-w-0">景品名</span><span class="shrink-0 w-[126px]">演出</span><span class="shrink-0 w-[112px]">ポイント</span><span class="shrink-0 w-[96px]">口数</span><span class="shrink-0 w-[104px] text-right">小計 / 出現率</span>
@@ -497,8 +504,19 @@
     const loImg = document.getElementById('lo-img')
     if (loImg) loImg.onchange = async e => {
       if (!e.target.files[0]) return
+      toast('画像をアップロード中…')
       try { state.current.last_one_image = await fileToDataUrl(e.target.files[0], 1200) } catch (err) { return toast(errMsg(err), true) }
-      document.getElementById('lo-img-view').outerHTML = `<img id="lo-img-view" src="${state.current.last_one_image}" class="w-full h-full object-cover">`
+      syncLastOne(); keepBasicInputs(); renderEditor()  // ビューア付きサムネに切替
+    }
+    // ラストワン画像の拡大・ダウンロード・差し替え(渡済みロック時は拡大・ダウンロードのみ)
+    const loView = document.getElementById('lo-img-view')
+    if (loView && loView.tagName === 'BUTTON' && state.current.last_one_image) {
+      loView.onclick = () => imageViewer({
+        src: state.current.last_one_image,
+        title: `ラストワン賞: ${state.current.last_one_name || document.getElementById('lo-name')?.value || ''}`,
+        filename: `ラストワン賞_${safeName(state.current.last_one_name || document.getElementById('lo-name')?.value || '')}`,
+        onReplace: loImg ? () => loImg.click() : null
+      })
     }
     // 再描画前に未保存の基本入力をstateに退避
     function keepBasicInputs() {
