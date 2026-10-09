@@ -438,3 +438,20 @@ body.front-body input, body.front-body textarea { -webkit-user-select: text; use
 }
 .congrats-gold i { -webkit-text-fill-color: #f5c400; color: #f5c400; }
 @keyframes goldShine { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+/* オリパ一覧: 2列×2段を画面内に収める(スクロールなしで最大4つ)。5つ以上は下にスクロール。
+   カードは常に16:9で、行の高さいっぱいに表示(サムネイルが見切れない・余白最小) */
+.oripa-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: calc((100% - 0.5rem) / 2);
+  gap: 0.5rem;
+  height: 100%;
+}
+.oripa-card { aspect-ratio: 16 / 9; height: 100%; max-width: 100%; justify-self: center; min-height: 0; }
+.oripa-card > img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.oripa-card .oripa-card-info {
+  background: linear-gradient(to top, rgba(0,0,0,.82) 0%, rgba(0,0,0,.55) 60%, rgba(0,0,0,0) 100%);
+  text-shadow: 0 1px 3px rgba(0,0,0,.9);
+  line-height: 1.2;
+}

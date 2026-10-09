@@ -42,8 +42,9 @@
     setTimeout(() => t.remove(), 2800)
     if (isErr) SFX.error()
   }
-  function thumbHtml(o, cls = '') {
-    if (o.thumbnail) return `<img src="${o.thumbnail}" class="w-full h-full object-cover ${cls}" alt="${esc(o.name)}">`
+  // fit: 'contain' = 見切れなし(画面比が違う場合は余白) / 'cover' = 敷き詰め
+  function thumbHtml(o, cls = '', fit = 'contain') {
+    if (o.thumbnail) return `<img src="${o.thumbnail}" class="w-full h-full object-${fit} ${cls}" alt="${esc(o.name)}">`
     return `<div class="w-full h-full flex items-center justify-center bg-gradient-to-br from-amber-50 via-white to-orange-100 ${cls}">
       <div class="text-center px-4"><i class="fas fa-gift text-5xl text-amber-400 mb-3"></i>
       <div class="text-2xl font-black text-slate-700">${esc(o.name)}</div></div></div>`
@@ -57,28 +58,27 @@
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full flex flex-col bg-gradient-to-b from-white via-slate-50 to-white overflow-hidden">
-        <header class="flex items-center justify-between px-8 py-2 border-b border-amber-300 bg-white">
-          <h1 class="flex items-center gap-4 min-w-0"><img src="/static/logo.png" alt="トレカカフェ クラブクラブ" class="h-16 w-auto shrink-0"><span class="text-slate-800 text-2xl font-black tracking-wider">オリパ抽選</span></h1>
-          <button id="history-btn" class="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 shadow-sm font-bold mr-16"><i class="fas fa-clock-rotate-left mr-2"></i>抽選履歴</button>
+        <header class="flex items-center justify-between px-4 py-1 border-b border-amber-300 bg-white shrink-0">
+          <h1 class="flex items-center gap-3 min-w-0"><img src="/static/logo.png" alt="トレカカフェ クラブクラブ" class="h-11 w-auto shrink-0"><span class="text-slate-800 text-xl font-black tracking-wider">オリパ抽選</span></h1>
+          <button id="history-btn" class="px-4 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 shadow-sm font-bold text-sm mr-16"><i class="fas fa-clock-rotate-left mr-2"></i>抽選履歴</button>
         </header>
-        <main class="flex-1 overflow-y-auto nice-scroll p-8">
+        <main class="flex-1 min-h-0 overflow-y-auto nice-scroll px-2 py-2">
           ${state.oripas.length === 0
             ? `<div class="h-full flex items-center justify-center text-slate-500 text-2xl"><i class="fas fa-box-open mr-3"></i>現在販売中のオリパはありません</div>`
-            : `<div class="grid grid-cols-2 lg:grid-cols-3 gap-8">${state.oripas.map(o => {
+            : `<div class="oripa-grid">${state.oripas.map(o => {
               const remain = o.total_tickets - o.drawn_count
               const pct = Math.round((o.drawn_count / o.total_tickets) * 100)
-              return `<article class="oripa-thumb rounded-2xl overflow-hidden bg-white border-2 border-amber-300 shadow-lg" data-id="${o.id}">
-                <div class="aspect-video relative">${thumbHtml(o)}
-                  ${remain === 0 ? '<div class="absolute inset-0 bg-white/75 flex items-center justify-center"><span class="text-4xl font-black text-red-500 rotate-[-12deg] border-4 border-red-500 px-6 py-2 rounded bg-white/80">SOLD OUT</span></div>' : ''}
-                </div>
-                <div class="p-5">
-                  <h2 class="text-xl font-bold truncate">${esc(o.name)}</h2>
-                  <div class="flex items-center justify-between mt-2">
-                    <span class="text-2xl font-black text-amber-600">¥${yen(o.price_per_ticket)}<span class="text-sm text-slate-400 font-normal"> /口</span></span>
-                    <span class="text-lg font-bold ${remain < o.total_tickets * .1 ? 'text-red-500' : 'text-emerald-600'}">残り ${yen(remain)}<span class="text-sm text-slate-400 font-normal">/${yen(o.total_tickets)}口</span></span>
+              return `<article class="oripa-thumb oripa-card rounded-xl overflow-hidden bg-slate-900 border-2 border-amber-300 shadow-md relative" data-id="${o.id}">
+                ${thumbHtml(o)}
+                ${remain === 0 ? '<div class="absolute inset-0 bg-white/75 flex items-center justify-center"><span class="text-4xl font-black text-red-500 rotate-[-12deg] border-4 border-red-500 px-6 py-2 rounded bg-white/80">SOLD OUT</span></div>' : ''}
+                <div class="oripa-card-info absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 px-3 pb-2 pt-6 text-white">
+                  <h2 class="text-lg font-black truncate min-w-0">${esc(o.name)}</h2>
+                  <div class="flex items-baseline gap-3 shrink-0 font-black">
+                    <span class="text-xl text-amber-300">¥${yen(o.price_per_ticket)}<span class="text-xs font-bold">/口</span></span>
+                    <span class="text-base ${remain < o.total_tickets * .1 ? 'text-red-300' : 'text-emerald-300'}">残り ${yen(remain)}<span class="text-xs font-bold">/${yen(o.total_tickets)}</span></span>
                   </div>
-                  <div class="mt-3 h-2.5 rounded-full bg-slate-200 overflow-hidden"><div class="h-full rounded-full bg-gradient-to-r from-amber-500 to-red-500" style="width:${pct}%"></div></div>
                 </div>
+                <div class="absolute left-0 bottom-0 h-1 bg-white/30 w-full"><div class="h-full bg-gradient-to-r from-amber-400 to-red-500" style="width:${pct}%"></div></div>
               </article>`
             }).join('')}</div>`}
         </main>
