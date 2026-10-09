@@ -53,6 +53,80 @@
   }
   const errMsg = e => e.response?.data?.error || 'エラーが発生しました'
 
+  // ---------- 画像の拡大表示 / ダウンロード / まとめてzip ----------
+  const safeName = s => String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || 'image'
+  const extOf = (src, blob) => {
+    const t = blob && blob.type
+    if (t === 'image/png') return 'png'; if (t === 'image/webp') return 'webp'; if (t === 'image/gif') return 'gif'
+    const m = /\.(png|webp|gif|jpe?g)(\?|$)/i.exec(src || ''); if (m) return m[1].toLowerCase().replace('jpeg', 'jpg')
+    const d = /^data:image\/(png|webp|gif)/i.exec(src || ''); if (d) return d[1]
+    return 'jpg'
+  }
+  const imgFilename = (p, i) => `${String(i + 1).padStart(2, '0')}_${RANKS[rankOf(p.rank)] ? RANKS[rankOf(p.rank)][0].replace('(ハズレ)', '') : ''}_${safeName(p.name)}`
+  async function fetchImageBlob(src) {
+    const r = await fetch(src); if (!r.ok) throw new Error(`画像の取得に失敗(${r.status})`)
+    return await r.blob()
+  }
+  function saveBlob(blob, filename) {
+    const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+  }
+  // 拡大ビューア(ダウンロード / 差し替え / 閉じる)
+  function imageViewer({ src, title, filename, onReplace }) {
+    document.getElementById('img-viewer')?.remove()
+    const m = document.createElement('div')
+    m.id = 'img-viewer'
+    m.className = 'fixed inset-0 z-[90] bg-black/85 flex flex-col'
+    m.innerHTML = `
+      <div class="flex items-center justify-between gap-3 px-4 py-3 text-white">
+        <div class="font-black truncate"><i class="fas fa-image mr-2 text-indigo-300"></i>${esc(title)}</div>
+        <button id="iv-close" class="w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-xl"><i class="fas fa-xmark"></i></button>
+      </div>
+      <div class="flex-1 min-h-0 flex items-center justify-center p-4" id="iv-body"><img src="${src}" class="max-w-full max-h-full object-contain rounded-lg shadow-2xl bg-white" id="iv-img"></div>
+      <div class="flex items-center justify-center gap-3 p-4 flex-wrap">
+        <button id="iv-dl" class="px-5 py-3 rounded-xl bg-white text-slate-800 font-black"><i class="fas fa-download mr-2"></i>ダウンロード</button>
+        ${onReplace ? `<button id="iv-replace" class="px-5 py-3 rounded-xl bg-amber-500 text-white font-black"><i class="fas fa-rotate mr-2"></i>画像を差し替え</button>` : ''}
+        <button id="iv-close2" class="px-5 py-3 rounded-xl bg-white/15 text-white font-bold">閉じる</button>
+      </div>`
+    document.body.appendChild(m)
+    const close = () => m.remove()
+    m.querySelector('#iv-close').onclick = close; m.querySelector('#iv-close2').onclick = close
+    m.querySelector('#iv-body').onclick = e => { if (e.target.id === 'iv-body') close() }
+    const onKey = e => { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onKey) } }; document.addEventListener('keydown', onKey)
+    m.querySelector('#iv-dl').onclick = async function () {
+      if (this.dataset.busy) return; this.dataset.busy = '1'
+      try { const blob = await fetchImageBlob(src); saveBlob(blob, `${filename}.${extOf(src, blob)}`) } catch (e) { toast(e.message || 'ダウンロードに失敗しました', true) }
+      finally { delete this.dataset.busy }
+    }
+    const rp = m.querySelector('#iv-replace'); if (rp) rp.onclick = () => { close(); onReplace() }
+  }
+  // 指定ランク以上の景品画像を zip にまとめてダウンロード
+  async function bulkDownloadImages(minRank) {
+    const min = Number(minRank) || 0
+    const targets = state.prizes.map((p, i) => ({ p, i })).filter(({ p }) => p.image && (min === 0 || rankOf(p.rank) >= min))
+    if (targets.length === 0) return toast('対象の画像がありません', true)
+    if (typeof JSZip === 'undefined') return toast('zipライブラリの読み込みに失敗しました。ページを再読み込みしてください', true)
+    const btn = document.getElementById('img-bulk-dl'); if (btn) { btn.disabled = true; btn.classList.add('opacity-60') }
+    toast(`画像 ${targets.length}枚をまとめています…`)
+    try {
+      const zip = new JSZip()
+      const used = new Set(); let failed = 0
+      await Promise.all(targets.map(async ({ p, i }) => {
+        try {
+          const blob = await fetchImageBlob(p.image)
+          let name = `${imgFilename(p, i)}.${extOf(p.image, blob)}`; let k = 2
+          while (used.has(name)) name = name.replace(/(\.\w+)$/, `_${k++}$1`); used.add(name)
+          zip.file(name, blob)
+        } catch (e) { failed++ }
+      }))
+      const out = await zip.generateAsync({ type: 'blob' })
+      const label = min === 0 ? '全景品' : `${RANKS[min][0]}以上`
+      saveBlob(out, `${safeName(state.current.name || 'オリパ')}_${label}_画像_${new Date().toISOString().slice(0, 10)}.zip`)
+      toast(`${targets.length - failed}枚をzipでダウンロードしました${failed ? `(${failed}枚失敗)` : ''}`)
+    } catch (e) { toast('zipの作成に失敗しました: ' + (e.message || e), true) }
+    finally { if (btn) { btn.disabled = false; btn.classList.remove('opacity-60') } }
+  }
+
   // 画像 → 高画質でリサイズ → R2 にアップロードして URL を返す
   // maxW: 長辺の上限px(サムネ 2560 / 景品 1200)。quality: JPEG品質。PNG/WebP は形式を維持(透過保持)
   function loadImage(file) {
@@ -244,8 +318,11 @@
           <button class="p-down w-6 h-5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] ${i === state.prizes.length - 1 ? 'opacity-30 pointer-events-none' : ''}" title="下へ"><i class="fas fa-chevron-down"></i></button>
         </div>` : `<span class="shrink-0 w-6 text-center text-xs text-slate-400 font-bold">${i + 1}</span>`}
         <div class="w-12 h-12 rounded-lg bg-slate-100 border overflow-hidden shrink-0 relative">
-          ${p.image ? `<img src="${p.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`}
-          ${editable ? `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex items-end justify-center"><input type="file" accept="image/*" class="p-img hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center">画像</span></label>` : ''}
+          ${p.image
+            ? `<button type="button" class="p-img-view w-full h-full block cursor-zoom-in" title="タップで拡大・ダウンロード・差し替え"><img src="${p.image}" class="w-full h-full object-cover"><span class="absolute bottom-0 inset-x-0 text-[9px] bg-black/60 text-white text-center leading-tight"><i class="fas fa-magnifying-glass-plus"></i></span></button><input type="file" accept="image/*" class="p-img hidden">`
+            : editable
+              ? `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex flex-col items-center justify-center text-slate-400"><i class="fas fa-image"></i><input type="file" accept="image/*" class="p-img hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center absolute bottom-0">画像</span></label>`
+              : `<div class="w-full h-full flex items-center justify-center text-slate-300"><i class="fas fa-image"></i></div>`}
         </div>
         <input type="text" class="p-name flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 font-bold" value="${esc(p.name)}" placeholder="景品名" ${editable ? '' : 'disabled'}>
         ${rankSelect('p-rank shrink-0 w-[126px] px-1.5 py-2 rounded-lg border border-slate-300 font-bold text-sm', p.rank, editable ? `style="color:${c}"` : `disabled style="color:${c}"`)}
@@ -356,6 +433,15 @@
             </select>
             <span class="text-xs text-slate-400 ml-auto"><i class="fas fa-grip-vertical mr-1"></i>左端をドラッグ、または▲▼で自由に並び替え(この順序が実施画面の表示順になります)</span>
           </div>` : ''}
+          ${state.prizes.some(p => p.image) ? `<div class="flex items-center gap-2 mb-3 flex-wrap text-sm">
+            <span class="font-bold text-slate-600"><i class="fas fa-images mr-1 text-indigo-500"></i>画像をまとめてダウンロード:</span>
+            <select id="img-bulk-rank" class="px-2 py-1.5 rounded-lg border font-bold text-xs">
+              ${[6, 5, 4, 3, 2].map(r => `<option value="${r}" ${r === 2 ? 'selected' : ''}>${RANKS[r][0]}以上</option>`).join('')}
+              <option value="0">すべて(ハズレ含む)</option>
+            </select>
+            <button id="img-bulk-dl" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold text-xs"><i class="fas fa-file-zipper mr-1"></i>zipでダウンロード</button>
+            <span class="text-[11px] text-slate-400">タップで画像を拡大。拡大画面からダウンロード・差し替えができます</span>
+          </div>` : ''}
           <div class="flex items-center gap-2 px-2.5 text-[10px] text-slate-400 font-bold">
             <span class="${editable ? 'w-[68px]' : 'w-[80px]'} shrink-0">${editable ? '並替 / 画像' : '# / 画像'}</span><span class="flex-1 min-w-0">景品名</span><span class="shrink-0 w-[126px]">演出</span><span class="shrink-0 w-[112px]">ポイント</span><span class="shrink-0 w-[96px]">口数</span><span class="shrink-0 w-[104px] text-right">小計 / 出現率</span>
           </div>
@@ -460,7 +546,15 @@
       } catch (e) { toast(errMsg(e), true) }
     }
 
+    // 画像のまとめてダウンロード(zip)
+    const bulkBtn = document.getElementById('img-bulk-dl')
+    if (bulkBtn) bulkBtn.onclick = () => bulkDownloadImages(document.getElementById('img-bulk-rank').value)
+    // 確定済みでも画像の拡大・ダウンロードは可能
     if (!editable) {
+      app.querySelectorAll('.prize-row').forEach(row => {
+        const i = Number(row.dataset.i); const p = state.prizes[i]; const iv = row.querySelector('.p-img-view')
+        if (iv && p) iv.onclick = () => imageViewer({ src: p.image, title: p.name || `景品${i + 1}`, filename: imgFilename(p, i), onReplace: null })
+      })
       const nb = document.getElementById('numbers-btn')
       if (nb) nb.onclick = () => renderNumbers(state.current)
       return
@@ -490,6 +584,8 @@
           try { p.image = await fileToDataUrl(e.target.files[0], 1200) } catch (err) { return toast(errMsg(err), true) }
           renderEditor()
         }
+        const iv = row.querySelector('.p-img-view')
+        if (iv) iv.onclick = () => imageViewer({ src: p.image, title: p.name || `景品${i + 1}`, filename: imgFilename(p, i), onReplace: img ? () => img.click() : null })
         const del = row.querySelector('.p-del')
         if (del) del.onclick = () => { state.prizes.splice(i, 1); renderEditor() }
         const dup = row.querySelector('.p-dup')

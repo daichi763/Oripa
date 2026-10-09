@@ -31,6 +31,7 @@ export const adminPage = `<!DOCTYPE html>
   <div id="app"></div>
   <script src="/static/audio.js"></script>
   <script src="/static/video.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script src="/static/ticket.js"></script>
   <script src="/static/admin.js"></script>
 </body>
