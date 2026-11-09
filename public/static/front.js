@@ -53,6 +53,7 @@
   // ---------- 一覧 ----------
   async function renderList() {
     state.view = 'list'
+    clearDetailIdle()
     const { data } = await axios.get('/api/oripas')
     state.oripas = data.oripas
     app.innerHTML = `
@@ -94,8 +95,22 @@
     state.current = data
     renderDetail()
   }
+  // 詳細画面の自動復帰: 5分間操作がなければ一覧へ戻る(画面を離れたら自動解除)
+  const DETAIL_IDLE_MS = 5 * 60 * 1000
+  let detailIdleTimer = null
+  function clearDetailIdle() { if (detailIdleTimer) { clearTimeout(detailIdleTimer); detailIdleTimer = null } }
+  function armDetailIdle() {
+    clearDetailIdle()
+    detailIdleTimer = setTimeout(() => {
+      detailIdleTimer = null
+      // 詳細画面のまま & 店員入力モーダルが開いていない場合のみ戻る
+      if (state.view === 'detail' && !document.getElementById('staff-modal')) renderList()
+      else if (state.view === 'detail') armDetailIdle() // モーダル操作中は延長
+    }, DETAIL_IDLE_MS)
+  }
   function renderDetail() {
     state.view = 'detail'
+    armDetailIdle()
     const { oripa: o, prizes, drawn_count } = state.current
     const remain = o.total_tickets - drawn_count
     app.innerHTML = `
@@ -120,8 +135,10 @@
     bindMute()
     document.getElementById('back-btn').onclick = () => { SFX.tap(); renderList() }
     const bb = document.getElementById('buy-btn')
-    if (bb) bb.onclick = () => { SFX.tap(); staffModal() }
+    if (bb) bb.onclick = () => { SFX.tap(); armDetailIdle(); staffModal() }
   }
+  // 詳細画面でのタップでタイマーを延長(操作中は戻らない)。モーダルは body 直下なので document で拾う
+  document.addEventListener('pointerdown', () => { if (state.view === 'detail') armDetailIdle() }, { passive: true })
 
   // ---------- 店員入力モーダル(口数+パスワード) ----------
   function staffModal() {
@@ -129,6 +146,7 @@
     const remain = o.total_tickets - state.current.drawn_count
     const max = Math.min(remain, 500)
     const m = document.createElement('div')
+    m.id = 'staff-modal'
     m.className = 'fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm'
     m.innerHTML = `
       <div class="bg-white border-2 border-amber-300 shadow-2xl rounded-2xl p-8 w-[520px] max-w-[92vw]">
