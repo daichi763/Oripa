@@ -89,6 +89,73 @@ const normLastOne = (b: any) => ({
   points: normPoints(b?.last_one_points),
   exchangeable: normBool(b?.last_one_exchangeable, 1)
 })
+// ---------- キリ番賞 ----------
+// ルール: type='at'   → counts の各口数(累計消化口数)に達したら排出
+//         type='every' → from〜until(両端含む・未指定は1〜最後)の範囲で every の倍数口数ごとに排出
+const KIRI_MAX_RULES = 30
+const KIRI_MAX_COUNTS = 200
+const normKiriRules = (raw: any, total: number): { rules: any[]; error?: string } => {
+  let arr: any[] = []
+  if (Array.isArray(raw)) arr = raw
+  else if (typeof raw === 'string' && raw.trim()) { try { arr = JSON.parse(raw) } catch { return { rules: [], error: 'キリ番賞の設定が不正です' } } }
+  if (!Array.isArray(arr)) return { rules: [], error: 'キリ番賞の設定が不正です' }
+  if (arr.length > KIRI_MAX_RULES) return { rules: [], error: `キリ番賞のルールは最大${KIRI_MAX_RULES}件までです` }
+  const rules: any[] = []
+  const ids = new Set<string>()
+  for (const [i, r] of arr.entries()) {
+    const no = i + 1
+    let id = String(r?.id ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)
+    if (!id || ids.has(id)) id = 'r' + crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+    ids.add(id)
+    const name = String(r?.name ?? '').trim().slice(0, 100)
+    if (!name) return { rules: [], error: `キリ番賞 ルール${no}: 景品名を入力してください` }
+    const base = { id, name, image: r?.image ? String(r.image) : null, points: normPoints(r?.points), exchangeable: normBool(r?.exchangeable, 1) }
+    if (r?.type === 'every') {
+      const every = Math.floor(Number(r?.every) || 0)
+      const from = r?.from === '' || r?.from == null ? null : Math.floor(Number(r.from) || 0)
+      const until = r?.until === '' || r?.until == null ? null : Math.floor(Number(r.until) || 0)
+      if (every < 1) return { rules: [], error: `キリ番賞 ルール${no}: 「○口ごと」の口数を1以上で入力してください` }
+      if (from !== null && from < 1) return { rules: [], error: `キリ番賞 ルール${no}: 開始口数は1以上で入力してください` }
+      if (until !== null && until < 1) return { rules: [], error: `キリ番賞 ルール${no}: 終了口数は1以上で入力してください` }
+      if (from !== null && until !== null && until < from) return { rules: [], error: `キリ番賞 ルール${no}: 終了口数は開始口数以上にしてください` }
+      const anchor = r?.anchor === 'from' && from !== null ? 'from' : 'zero'
+      if (kiriHits({ type: 'every', every, from, until, anchor }, 1, total).length === 0) return { rules: [], error: `キリ番賞 ルール${no}: 総口数(${total})の範囲内に対象となる口数がありません` }
+      rules.push({ ...base, type: 'every', every, from, until, anchor })
+    } else {
+      const src = Array.isArray(r?.counts) ? r.counts : String(r?.counts ?? '').split(/[,、\s]+/)
+      const counts = [...new Set(src.map((x: any) => Math.floor(Number(x))).filter((x: number) => Number.isFinite(x) && x >= 1))].sort((a: any, b: any) => a - b) as number[]
+      if (counts.length === 0) return { rules: [], error: `キリ番賞 ルール${no}: 排出する口数を入力してください(例: 100, 500)` }
+      if (counts.length > KIRI_MAX_COUNTS) return { rules: [], error: `キリ番賞 ルール${no}: 指定口数は最大${KIRI_MAX_COUNTS}個までです` }
+      const over = counts.filter(x => x > total)
+      if (over.length) return { rules: [], error: `キリ番賞 ルール${no}: ${over.slice(0, 5).join(',')}口 は総口数(${total})を超えています` }
+      rules.push({ ...base, type: 'at', counts })
+    }
+  }
+  return { rules }
+}
+// 区間 [lo, hi] に含まれるルールの対象口数
+function kiriHits(rule: any, lo: number, hi: number): number[] {
+  const out: number[] = []
+  if (hi < lo) return out
+  if (rule.type === 'every') {
+    const n = Number(rule.every) || 0
+    if (n < 1) return out
+    const b = Math.min(hi, rule.until ?? hi)
+    if (rule.anchor === 'from' && rule.from) {
+      // 開始口数から数える: from+n, from+2n, …
+      const a = Math.max(lo, rule.from + n)
+      for (let c = rule.from + Math.ceil((a - rule.from) / n) * n; c <= b; c += n) out.push(c)
+    } else {
+      // 0から数える(nの倍数): 開始口数以上の n, 2n, 3n …
+      const a = Math.max(lo, rule.from ?? 1)
+      for (let c = Math.ceil(a / n) * n; c <= b; c += n) out.push(c)
+    }
+  } else {
+    for (const c of rule.counts || []) if (c >= lo && c <= hi) out.push(c)
+  }
+  return out
+}
+const parseJson = (s: any, def: any) => { if (!s) return def; try { return JSON.parse(s) } catch { return def } }
 // タグ: 配列 or カンマ/空白区切り文字列 → 正規化したカンマ区切り(重複除去・最大20個・各30文字)
 const normTags = (t: any): string => {
   const arr = Array.isArray(t) ? t : String(t ?? '').split(/[,、\s]+/)
@@ -184,6 +251,8 @@ app.post('/api/sessions/:id/tickets/prepare', async (c) => {
   const exNums = new Set<number>((Array.isArray(body.exchangeNumbers) ? body.exchangeNumbers : []).map(Number))
   const exLast = !!body.exchangeLastOne && !!lastOne
   const isEx = (r: any) => Number(r.exchangeable ?? 1) === 1 && Number(r.points) > 0
+  const kiriList: any[] = (() => { const k = parseJson(s.kiri, []); return Array.isArray(k) ? k : [] })()
+  const exKiri = new Set<number>((Array.isArray(body.exchangeKiri) ? body.exchangeKiri : []).map(Number).filter((i: number) => kiriList[i] && isEx(kiriList[i])))
   const lottery = String(s.oripa_name || '').slice(0, 40)
   const items: any[] = []
   const meta: any[] = []
@@ -191,10 +260,11 @@ app.post('/api/sessions/:id/tickets/prepare', async (c) => {
   let total = exchanged.reduce((a, r) => a + Number(r.points || 0), 0)
   const names = exchanged.map(r => String(r.name))
   if (exLast && isEx(lastOne)) { total += Number(lastOne.points || 0); names.push(`ラストワン賞 ${lastOne.name}`) }
-  const exCount = exchanged.length + (exLast && isEx(lastOne) ? 1 : 0)
+  for (const i of exKiri) { total += Number(kiriList[i].points || 0); names.push(`キリ番賞 ${kiriList[i].name}`) }
+  const exCount = exchanged.length + (exLast && isEx(lastOne) ? 1 : 0) + exKiri.size
   if (exCount > 0) {
     items.push({ prize_rank: '割引チケット', prize_name: `${exCount}点分`, points: total, lottery_name: lottery, external_ref: `oripa-s${id}-points`, note: names.join('、').slice(0, 100) })
-    meta.push({ kind: 'points', name: `割引チケット(${exCount}点分)`, points: total, count: exCount, numbers: exchanged.map(r => Number(r.number)), lastOne: exLast && isEx(lastOne) })
+    meta.push({ kind: 'points', name: `割引チケット(${exCount}点分)`, points: total, count: exCount, numbers: exchanged.map(r => Number(r.number)), lastOne: exLast && isEx(lastOne), kiri: [...exKiri] })
   }
   for (const r of results) {
     if (exNums.has(Number(r.number)) && isEx(r)) continue
@@ -206,6 +276,11 @@ app.post('/api/sessions/:id/tickets/prepare', async (c) => {
     items.push({ prize_rank: 'ラストワン賞', prize_name: String(lastOne.name || '').slice(0, 60), points: isEx(lastOne) ? Number(lastOne.points) : null, lottery_name: lottery, external_ref: `oripa-s${id}-lastone` })
     meta.push({ kind: 'lastone', name: lastOne.name, points: isEx(lastOne) ? Number(lastOne.points) : null })
   }
+  kiriList.forEach((k, i) => {
+    if (exKiri.has(i)) return
+    items.push({ prize_rank: 'キリ番賞', prize_name: String(k.name || '').slice(0, 60), points: isEx(k) ? Number(k.points) : null, lottery_name: lottery, external_ref: `oripa-s${id}-kiri${i}`, note: `${k.count}口目` })
+    meta.push({ kind: 'kiri', name: k.name, count: k.count, points: isEx(k) ? Number(k.points) : null })
+  })
   // ロック(pending)。tickets が NULL か 古いpending のときだけ
   const lockVal = JSON.stringify({ pending: true, at: Date.now(), items: meta })
   const lock = await c.env.DB.prepare("UPDATE draw_sessions SET tickets=? WHERE id=? AND (tickets IS NULL OR tickets LIKE '{\"pending\":true%')").bind(lockVal, id).run()
@@ -290,8 +365,12 @@ app.post('/api/admin/oripas', async (c) => {
   if (total < 1 || total > MAX_TOTAL) return c.json({ error: `総口数は1〜${MAX_TOTAL}で指定してください` }, 400)
   const lo = normLastOne(body)
   if (lo.enabled && !lo.name) return c.json({ error: 'ラストワン賞の景品名を入力してください' }, 400)
-  const r = await c.env.DB.prepare('INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable) VALUES (?,?,?,?,\'draft\',?,?,?,?,?)')
-    .bind(name, thumbnail || null, Number(price_per_ticket) || 0, total, lo.enabled, lo.name, lo.image, lo.points, lo.exchangeable).run()
+  const kiriEnabled = normBool(body.kiri_enabled, 0)
+  const kr = normKiriRules(body.kiri_rules, total)
+  if (kiriEnabled && kr.error) return c.json({ error: kr.error }, 400)
+  if (kiriEnabled && kr.rules.length === 0) return c.json({ error: 'キリ番賞が「あり」ですがルールが未設定です' }, 400)
+  const r = await c.env.DB.prepare('INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable,kiri_enabled,kiri_rules) VALUES (?,?,?,?,\'draft\',?,?,?,?,?,?,?)')
+    .bind(name, thumbnail || null, Number(price_per_ticket) || 0, total, lo.enabled, lo.name, lo.image, lo.points, lo.exchangeable, kiriEnabled, kr.error ? null : JSON.stringify(kr.rules)).run()
   return c.json({ id: r.meta.last_row_id })
 })
 
@@ -315,6 +394,18 @@ app.put('/api/admin/oripas/:id', async (c) => {
     stmts.push(c.env.DB.prepare('UPDATE oripas SET last_one_enabled=?, last_one_name=?, last_one_image=?, last_one_points=?, last_one_exchangeable=? WHERE id=?')
       .bind(lo.enabled, lo.name, lo.image, lo.points, lo.exchangeable, id))
   }
+  // キリ番賞(確定後も変更可。達成済みの口数は再排出されない)
+  if (body.kiri_enabled !== undefined) {
+    const kiriEnabled = normBool(body.kiri_enabled, 0)
+    const kr = normKiriRules(body.kiri_rules, total)
+    if (kiriEnabled && kr.error) return c.json({ error: kr.error }, 400)
+    if (kiriEnabled && kr.rules.length === 0) return c.json({ error: 'キリ番賞が「あり」ですがルールが未設定です' }, 400)
+    stmts.push(c.env.DB.prepare('UPDATE oripas SET kiri_enabled=?, kiri_rules=? WHERE id=?').bind(kiriEnabled, kr.error ? o.kiri_rules ?? null : JSON.stringify(kr.rules), id))
+  } else if (total !== o.total_tickets && o.kiri_enabled) {
+    // 総口数変更時、既存ルールが範囲外にならないか確認
+    const kr = normKiriRules(o.kiri_rules, total)
+    if (kr.error) return c.json({ error: kr.error }, 400)
+  }
   await c.env.DB.batch(stmts)
   return c.json({ ok: true })
 })
@@ -326,6 +417,7 @@ app.delete('/api/admin/oripas/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM oripa_prizes WHERE oripa_id=?').bind(id),
     c.env.DB.prepare('DELETE FROM ticket_chunks WHERE oripa_id=?').bind(id),
     c.env.DB.prepare('DELETE FROM drawn_numbers WHERE oripa_id=?').bind(id),
+    c.env.DB.prepare('DELETE FROM kiri_awards WHERE oripa_id=?').bind(id),
     c.env.DB.prepare('DELETE FROM oripas WHERE id=?').bind(id)
   ])
   return c.json({ ok: true })
@@ -339,8 +431,8 @@ app.post('/api/admin/oripas/:id/duplicate', async (c) => {
   if (!o) return c.json({ error: 'not found' }, 404)
   const body = await c.req.json().catch(() => ({}))
   const name = String(body?.name || `${o.name} のコピー`).slice(0, 100)
-  const r = await c.env.DB.prepare("INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable) VALUES (?,?,?,?,'draft',?,?,?,?,?)")
-    .bind(name, o.thumbnail, o.price_per_ticket, o.total_tickets, o.last_one_enabled ?? 0, o.last_one_name ?? null, o.last_one_image ?? null, o.last_one_points ?? 0, o.last_one_exchangeable ?? 1).run()
+  const r = await c.env.DB.prepare("INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable,kiri_enabled,kiri_rules) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?)")
+    .bind(name, o.thumbnail, o.price_per_ticket, o.total_tickets, o.last_one_enabled ?? 0, o.last_one_name ?? null, o.last_one_image ?? null, o.last_one_points ?? 0, o.last_one_exchangeable ?? 1, o.kiri_enabled ?? 0, o.kiri_rules ?? null).run()
   const newId = r.meta.last_row_id as number
   const prizes = (await c.env.DB.prepare('SELECT * FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(id).all<any>()).results
   if (prizes.length) {
@@ -388,6 +480,11 @@ app.post('/api/admin/oripas/:id/publish', async (c) => {
   const sum = prizes.reduce((s: number, p: any) => s + p.quantity, 0)
   if (sum !== o.total_tickets) return c.json({ error: `景品口数の合計(${sum})が総口数(${o.total_tickets})と一致しません` }, 400)
   if (o.last_one_enabled && !o.last_one_name) return c.json({ error: 'ラストワン賞が「あり」ですが景品名が未設定です' }, 400)
+  if (o.kiri_enabled) {
+    const kr = normKiriRules(o.kiri_rules, o.total_tickets)
+    if (kr.error) return c.json({ error: kr.error }, 400)
+    if (kr.rules.length === 0) return c.json({ error: 'キリ番賞が「あり」ですがルールが未設定です' }, 400)
+  }
 
   // build & shuffle assignment
   const arr = new Uint16Array(o.total_tickets)
@@ -414,6 +511,13 @@ app.post('/api/admin/oripas/:id/status', async (c) => {
   if (!o || o.status === 'draft') return c.json({ error: '未確定のオリパは公開できません' }, 400)
   await c.env.DB.prepare('UPDATE oripas SET status=? WHERE id=?').bind(status, id).run()
   return c.json({ ok: true })
+})
+
+// admin: キリ番賞の達成履歴
+app.get('/api/admin/oripas/:id/kiri-awards', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const rs = await c.env.DB.prepare('SELECT rule_id,count_at,session_id,name,points,created_at FROM kiri_awards WHERE oripa_id=? ORDER BY count_at, id').bind(Number(c.req.param('id'))).all()
+  return c.json({ awards: rs.results })
 })
 
 // admin: number assignment inspection (paginated)
@@ -588,7 +692,35 @@ app.post('/api/oripas/:id/draw', async (c) => {
     }
   }
 
-  return c.json({ sessionId, results, bestRank, oripaName: o.name, lastOne })
+  // キリ番賞: このセッションが担当する累計口数の区間 (prev, prev+n] に対象口数が含まれれば付与
+  // 区間はセッションID順で決定(同時抽選でも重複しないよう UNIQUE(oripa_id,rule_id,count_at) で一度だけ)
+  let kiri: any[] = []
+  try {
+    if (o.kiri_enabled) {
+      const rules = parseJson(o.kiri_rules, [])
+      if (Array.isArray(rules) && rules.length) {
+        const before = await c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM drawn_numbers WHERE oripa_id=? AND session_id<?').bind(id, sessionId).first<any>()
+        const prev = Number(before?.cnt ?? 0)
+        const hi = Math.min(o.total_tickets, prev + nums.length)
+        const cands: any[] = []
+        for (const rule of rules) {
+          for (const cnt of kiriHits(rule, prev + 1, hi)) {
+            cands.push({ ruleId: rule.id, count: cnt, number: nums[cnt - prev - 1] ?? null, name: rule.name, image: rule.image ?? null, points: rule.points ?? 0, exchangeable: rule.exchangeable ?? 1 })
+          }
+        }
+        cands.sort((a, b) => a.count - b.count)
+        for (let i = 0; i < cands.length; i += 50) {
+          const part = cands.slice(i, i + 50)
+          const rs = await c.env.DB.batch(part.map(k => c.env.DB.prepare('INSERT OR IGNORE INTO kiri_awards (oripa_id,rule_id,count_at,session_id,name,points,exchangeable) VALUES (?,?,?,?,?,?,?)')
+            .bind(id, k.ruleId, k.count, sessionId, k.name, k.points, k.exchangeable)))
+          part.forEach((k, j) => { if ((rs[j]?.meta?.changes ?? 0) > 0) kiri.push(k) })
+        }
+        if (kiri.length) await c.env.DB.prepare('UPDATE draw_sessions SET kiri=? WHERE id=?').bind(JSON.stringify(kiri), sessionId).run()
+      }
+    }
+  } catch (e) { kiri = [] }
+
+  return c.json({ sessionId, results, bestRank, oripaName: o.name, lastOne, kiri })
 })
 
 // ---------- 演出動画(FX videos) ----------
@@ -786,7 +918,8 @@ app.get('/api/sessions/:id', async (c) => {
   }
   let tickets: any = null
   if (s.tickets) { try { tickets = JSON.parse(s.tickets); if (tickets.pending) tickets = null } catch { tickets = null } }
-  return c.json({ session: { ...s, results, lastOne, tickets } })
+  const kiri = parseJson(s.kiri, [])
+  return c.json({ session: { ...s, results, lastOne, tickets, kiri: Array.isArray(kiri) ? kiri : [] } })
 })
 
 export default app

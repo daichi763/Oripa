@@ -540,13 +540,37 @@
       ${ex ? `<span class="exch-check w-10 h-10 rounded-full flex items-center justify-center text-lg shadow shrink-0 ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}"><i class="fas fa-check"></i></span>` : ''}
     </div>`
   }
-  // 交換対象のインデックス一覧(番号とラストワン賞)と合計
+  // キリ番賞(累計口数が対象口数に達した抽選に別枠で付与)。選択キーは 'k0','k1'…
+  const KIRI_PREFIX = 'k'
+  const isKiriKey = k => typeof k === 'string' && k[0] === KIRI_PREFIX && k !== LO_KEY
+  const kiriIdx = k => Number(String(k).slice(1))
+  let curKiri = []  // 表示中のキリ番賞(結果画面/履歴詳細)
+  function kiriHtml(list, selected) {
+    if (!list || !list.length) return ''
+    return `<div class="space-y-3">${list.map((k, i) => {
+      const ex = isExch(k)
+      const sel = ex && selected.has(KIRI_PREFIX + i)
+      return `<div class="result-card kiri-card flex items-center gap-4 rounded-2xl border-2 p-3 pr-5 bg-gradient-to-r from-amber-50 via-white to-yellow-50 shadow-md ${ex ? 'cursor-pointer select-none' : ''} ${sel ? 'ring-4 ring-emerald-400' : ''}" data-ex="${ex ? 1 : 0}" data-kiri="${i}" style="border-color:${sel ? '#10b981' : '#f59e0b'}">
+        <div class="w-20 h-20 rounded-xl bg-white border overflow-hidden shrink-0 relative">
+          ${k.image ? `<img src="${k.image}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-4xl">🎯</div>`}
+        </div>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-black text-amber-700"><i class="fas fa-bullseye mr-1"></i>キリ番賞 獲得!<span class="ml-2 px-2 py-0.5 rounded bg-amber-500 text-white">${ptf(k.count)}口目</span></div>
+          <div class="text-xl font-black text-slate-800 truncate">${esc(k.name)}</div>
+          ${Number(k.points) > 0 ? `<div class="text-sm font-black ${ex ? 'text-emerald-600' : 'text-slate-400'}">${ptf(k.points)}pt${ex ? '' : '(交換不可)'}</div>` : ''}
+        </div>
+        ${ex ? `<span class="exch-check w-10 h-10 rounded-full flex items-center justify-center text-lg shadow shrink-0 ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}"><i class="fas fa-check"></i></span>` : ''}
+      </div>`
+    }).join('')}</div>`
+  }
+  // 交換対象のインデックス一覧(番号とラストワン賞・キリ番賞)と合計
   function exchKeys(results, lo) {
     const keys = results.map((r, i) => isExch(r) ? i : -1).filter(i => i >= 0)
     if (lo && isExch(lo)) keys.push(LO_KEY)
+    curKiri.forEach((k, i) => { if (isExch(k)) keys.push(KIRI_PREFIX + i) })
     return keys
   }
-  const exchPoints = (results, lo, k) => Number((k === LO_KEY ? lo : results[k]).points || 0)
+  const exchPoints = (results, lo, k) => Number((k === LO_KEY ? lo : isKiriKey(k) ? curKiri[kiriIdx(k)] : results[k]).points || 0)
   // ポイント交換の選択バー(結果画面/履歴詳細 共通)
   // チケット印刷ボタン(印刷済みなら状態表示)。「まとめてチェック」を押すか景品をタップした後に表示
   function ticketBtnHtml(obj, visible) {
@@ -584,11 +608,12 @@
     const exIdx = exchKeys(results, lo)
     app.querySelectorAll('.result-card[data-ex="1"]').forEach(card => {
       const isLo = card.id === 'lastone-card'
-      const i = isLo ? LO_KEY : Number(card.dataset.i); const sel = selected.has(i); const r = isLo ? lo : results[i]
+      const isKi = card.dataset.kiri !== undefined
+      const i = isLo ? LO_KEY : isKi ? KIRI_PREFIX + card.dataset.kiri : Number(card.dataset.i); const sel = selected.has(i); const r = isLo ? lo : isKi ? curKiri[Number(card.dataset.kiri)] : results[i]
       card.classList.toggle('ring-4', sel); card.classList.toggle('ring-emerald-400', sel); card.classList.toggle('border-emerald-500', sel)
-      card.style.borderColor = sel ? '#10b981' : (isLo ? '#c026d3' : (r.kind === 'win' ? dispC(r.rank) : '#cbd5e1'))
+      card.style.borderColor = sel ? '#10b981' : (isLo ? '#c026d3' : isKi ? '#f59e0b' : (r.kind === 'win' ? dispC(r.rank) : '#cbd5e1'))
       const chk = card.querySelector('.exch-check')
-      if (chk) chk.className = isLo
+      if (chk) chk.className = (isLo || isKi)
         ? `exch-check w-10 h-10 rounded-full flex items-center justify-center text-lg shadow shrink-0 ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}`
         : `exch-check absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center text-base shadow ${sel ? 'bg-emerald-500 text-white' : 'bg-white/90 text-slate-300 border border-slate-300'}`
     })
@@ -602,7 +627,7 @@
     const reveal = () => { if (obj) obj._touched = true; const tb = document.getElementById('ticket-btn'); if (tb) tb.classList.remove('hidden') }
     if (!printed) {
       app.querySelectorAll('.result-card[data-ex="1"]').forEach(card => card.onclick = () => {
-        const i = card.id === 'lastone-card' ? LO_KEY : Number(card.dataset.i)
+        const i = card.id === 'lastone-card' ? LO_KEY : card.dataset.kiri !== undefined ? KIRI_PREFIX + card.dataset.kiri : Number(card.dataset.i)
         selected.has(i) ? selected.delete(i) : selected.add(i)
         SFX.select(); updateExchangeUI(results, selected, lo); reveal()
       })
@@ -631,10 +656,11 @@
       lockScreen('チケットを発行中…')
       let prepared = null
       try {
-        const exchangeNumbers = [...selected].filter(k => k !== LO_KEY).map(i => results[i].number)
+        const exchangeNumbers = [...selected].filter(k => typeof k === 'number').map(i => results[i].number)
         const exchangeLastOne = selected.has(LO_KEY)
+        const exchangeKiri = [...selected].filter(isKiriKey).map(kiriIdx)
         // ① サーバーで発行内容を確定+ロック
-        const prep = await axios.post(`/api/sessions/${sessionId}/tickets/prepare`, { exchangeNumbers, exchangeLastOne }, { timeout: 20000 })
+        const prep = await axios.post(`/api/sessions/${sessionId}/tickets/prepare`, { exchangeNumbers, exchangeLastOne, exchangeKiri }, { timeout: 20000 })
         if (prep.data.already) { obj.tickets = prep.data.tickets; if (obj._rerender) obj._rerender(); return }
         prepared = prep.data
         // ② ブラウザから印刷APIへ直接発行(リトライ付き)
@@ -677,6 +703,7 @@
   function renderResult(res) {
     state.view = 'result'
     sortResults(res)
+    curKiri = Array.isArray(res.kiri) ? res.kiri : []
     const best = res.bestRank
     const canReplay = !!(res.fx && res.fx.videoId != null) || res.fx === undefined
     app.innerHTML = `
@@ -692,6 +719,7 @@
         ${exchangeBarHtml(res.results, res._exch || (res._exch = new Set()), res.lastOne, res)}
         <main id="result-main" class="flex-1 overflow-y-auto nice-scroll p-6">
           ${res.lastOne ? `<div class="mb-5">${lastOneHtml(res.lastOne, res._exch)}</div>` : ''}
+          ${curKiri.length ? `<div class="mb-5">${kiriHtml(curKiri, res._exch)}</div>` : ''}
           <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(res.results, { selectable: true, selected: res._exch })}</div>
         </main>
         <footer class="flex items-center justify-center gap-4 p-5 border-t border-slate-200 bg-white">
@@ -758,11 +786,12 @@
   }
   function renderHistoryDetail(s) {
     sortResults(s)
+    curKiri = Array.isArray(s.kiri) ? s.kiri : []
     // 印刷済みなら、交換した景品の選択状態を復元して表示
     if (s.tickets && !s._exch) {
       s._exch = new Set()
       const pt = (s.tickets.items || []).find(t => t.kind === 'points')
-      if (pt) { (pt.numbers || []).forEach(n => { const i = s.results.findIndex(r => r.number === n); if (i >= 0) s._exch.add(i) }); if (pt.lastOne) s._exch.add(LO_KEY) }
+      if (pt) { (pt.numbers || []).forEach(n => { const i = s.results.findIndex(r => r.number === n); if (i >= 0) s._exch.add(i) }); if (pt.lastOne) s._exch.add(LO_KEY); (pt.kiri || []).forEach(i => s._exch.add(KIRI_PREFIX + i)) }
     }
     app.innerHTML = `
       ${muteBtn()}
@@ -779,6 +808,7 @@
         ${exchangeBarHtml(s.results, s._exch || (s._exch = new Set()), s.lastOne, s)}
         <main id="result-main" class="flex-1 overflow-y-auto nice-scroll p-6">
           ${s.lastOne ? `<div class="mb-5">${lastOneHtml(s.lastOne, s._exch)}</div>` : ''}
+          ${curKiri.length ? `<div class="mb-5">${kiriHtml(curKiri, s._exch)}</div>` : ''}
           <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-4">${resultCardsHtml(s.results, { selectable: true, selected: s._exch })}</div>
         </main>
       </div>`

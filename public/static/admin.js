@@ -53,6 +53,33 @@
   }
   const errMsg = e => e.response?.data?.error || 'エラーが発生しました'
 
+  // ---------- キリ番賞(サーバーと同じ判定) ----------
+  // type='at': 指定口数に達したら / type='every': from〜until の範囲で every口ごと(anchor='zero'=倍数, 'from'=開始口数から数える)
+  const kiriParse = v => { if (Array.isArray(v)) return v; try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a : [] } catch (e) { return [] } }
+  const kiriNewId = () => 'r' + Math.random().toString(36).slice(2, 12)
+  const kiriNum = v => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) || Number(v) < 1) ? null : Math.floor(Number(v))
+  const kiriCounts = v => [...new Set(String(Array.isArray(v) ? v.join(',') : (v ?? '')).split(/[,、\s]+/).map(x => Math.floor(Number(x))).filter(x => Number.isFinite(x) && x >= 1))].sort((a, b) => a - b)
+  function kiriHits(rule, lo, hi) {
+    const out = []
+    if (hi < lo) return out
+    if (rule.type === 'every') {
+      const n = kiriNum(rule.every); if (!n) return out
+      const from = kiriNum(rule.from), until = kiriNum(rule.until)
+      const b = Math.min(hi, until ?? hi)
+      if (rule.anchor === 'from' && from) { const a = Math.max(lo, from + n); for (let c = from + Math.ceil((a - from) / n) * n; c <= b; c += n) out.push(c) }
+      else { const a = Math.max(lo, from ?? 1); for (let c = Math.ceil(a / n) * n; c <= b; c += n) out.push(c) }
+    } else {
+      for (const c of kiriCounts(rule.counts)) if (c >= lo && c <= hi) out.push(c)
+    }
+    return out
+  }
+  const kiriPreview = (rule, total) => {
+    const h = kiriHits(rule, 1, total || 0)
+    if (!h.length) return '<span class="text-red-500">総口数の範囲内に対象がありません</span>'
+    const list = h.length <= 8 ? h.map(yen).join(', ') : `${h.slice(0, 5).map(yen).join(', ')} … ${yen(h[h.length - 1])}`
+    return `対象: ${list}口目 <b class="text-amber-700">計${yen(h.length)}回</b>`
+  }
+
   // ---------- 画像の拡大表示 / ダウンロード / まとめてzip ----------
   const safeName = s => String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || 'image'
   const extOf = (src, blob) => {
@@ -107,6 +134,7 @@
     // ラストワン賞の画像も(設定されていれば)同梱
     const lo = state.current
     if (lo.last_one_enabled && lo.last_one_image) targets.push({ p: { image: lo.last_one_image, name: lo.last_one_name }, i: -1, lastOne: true })
+    if (Number(lo.kiri_enabled)) (lo.kiri_rules || []).forEach(r => { if (r.image) targets.push({ p: { image: r.image, name: r.name }, i: -1, kiri: true }) })
     if (targets.length === 0) return toast('対象の画像がありません', true)
     if (typeof JSZip === 'undefined') return toast('zipライブラリの読み込みに失敗しました。ページを再読み込みしてください', true)
     const btn = document.getElementById('img-bulk-dl'); if (btn) { btn.disabled = true; btn.classList.add('opacity-60') }
@@ -118,7 +146,7 @@
         const { p, i } = t
         try {
           const blob = await fetchImageBlob(p.image)
-          let name = `${t.lastOne ? `ラストワン賞_${safeName(p.name)}` : imgFilename(p, i)}.${extOf(p.image, blob)}`; let k = 2
+          let name = `${t.lastOne ? `ラストワン賞_${safeName(p.name)}` : t.kiri ? `キリ番賞_${safeName(p.name)}` : imgFilename(p, i)}.${extOf(p.image, blob)}`; let k = 2
           while (used.has(name)) name = name.replace(/(\.\w+)$/, `_${k++}$1`); used.add(name)
           zip.file(name, blob)
         } catch (e) { failed++ }
@@ -253,7 +281,7 @@
             <div class="p-4">
               <h3 class="font-bold text-lg truncate">${esc(o.name)}</h3>
               <div class="text-sm text-slate-500 mt-1">¥${yen(o.price_per_ticket)}/口|全${yen(o.total_tickets)}口</div>
-              <div class="mt-2 text-sm font-bold ${remain === 0 ? 'text-red-600' : 'text-emerald-600'}">${yen(o.drawn_count)}口 消化/残り ${yen(remain)}口${o.last_one_enabled ? ` <span class="ml-2 px-1.5 py-0.5 rounded text-[10px] ${o.last_one_session_id ? 'bg-slate-200 text-slate-500' : 'bg-fuchsia-100 text-fuchsia-700'}"><i class="fas fa-flag-checkered mr-0.5"></i>ラストワン${o.last_one_session_id ? '済' : ''}</span>` : ''}</div>
+              <div class="mt-2 text-sm font-bold ${remain === 0 ? 'text-red-600' : 'text-emerald-600'}">${yen(o.drawn_count)}口 消化/残り ${yen(remain)}口${o.last_one_enabled ? ` <span class="ml-2 px-1.5 py-0.5 rounded text-[10px] ${o.last_one_session_id ? 'bg-slate-200 text-slate-500' : 'bg-fuchsia-100 text-fuchsia-700'}"><i class="fas fa-flag-checkered mr-0.5"></i>ラストワン${o.last_one_session_id ? '済' : ''}</span>` : ''}${Number(o.kiri_enabled) ? ` <span class="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-700"><i class="fas fa-bullseye mr-0.5"></i>キリ番</span>` : ''}</div>
               <div class="h-2 rounded-full bg-slate-200 mt-1.5 overflow-hidden"><div class="h-full bg-emerald-500" style="width:${o.total_tickets ? (o.drawn_count / o.total_tickets * 100) : 0}%"></div></div>
               <div class="flex gap-2 mt-4 flex-wrap">
                 <button class="edit-btn flex-1 px-3 py-2 rounded-lg bg-slate-800 text-white text-sm font-bold" data-id="${o.id}"><i class="fas fa-pen mr-1"></i>${o.status === 'draft' ? '編集' : '詳細・番号確認'}</button>
@@ -295,10 +323,13 @@
     if (id) {
       const o = state.oripas.find(x => x.id === id)
       const { data } = await api.get(`/api/admin/oripas/${id}/prizes`)
-      state.current = { ...o }
+      state.current = { ...o, kiri_rules: kiriParse(o.kiri_rules) }
+      state.kiriAwards = null
+      if (o.status !== 'draft' && o.kiri_enabled) { try { const r = await api.get(`/api/admin/oripas/${id}/kiri-awards`); state.kiriAwards = r.data.awards } catch (e) { } }
       state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: rankOf(p.rank), quantity: p.quantity, drawn: p.drawn, points: p.points || 0, tags: p.tags || '', exchangeable: p.exchangeable ?? 1 }))
     } else {
-      state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0, last_one_enabled: 0, last_one_name: '', last_one_image: null, last_one_points: 0, last_one_exchangeable: 1 }
+      state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0, last_one_enabled: 0, last_one_name: '', last_one_image: null, last_one_points: 0, last_one_exchangeable: 1, kiri_enabled: 0, kiri_rules: [] }
+      state.kiriAwards = null
       state.prizes = []
     }
     renderEditor()
@@ -357,6 +388,84 @@
     </div>`
   }
 
+  // ---------- キリ番賞 設定ボックス(ラストワン賞の直下) ----------
+  function kiriRuleHtml(r, k, total) {
+    const ex = Number(r.exchangeable ?? 1) === 1
+    const inp = 'px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-sm bg-white'
+    return `<div class="kiri-rule rounded-lg border border-amber-200 bg-white p-2.5" data-k="${k}">
+      <div class="flex items-center gap-2">
+        <span class="shrink-0 w-6 h-6 rounded-full bg-amber-500 text-white text-[11px] font-black flex items-center justify-center">${k + 1}</span>
+        <select class="kr-type flex-1 min-w-0 ${inp}">
+          <option value="at" ${r.type !== 'every' ? 'selected' : ''}>指定した口数で排出</option>
+          <option value="every" ${r.type === 'every' ? 'selected' : ''}>○口ごとに排出</option>
+        </select>
+        <button type="button" class="kr-del shrink-0 w-8 h-8 rounded-md bg-red-100 text-red-600 text-xs" title="このルールを削除"><i class="fas fa-trash"></i></button>
+      </div>
+      ${r.type === 'every' ? `<div class="mt-2 space-y-1.5 text-xs font-bold text-slate-600">
+          <div class="flex items-center gap-1.5 flex-wrap"><input type="number" min="1" class="kr-f ${inp} w-[90px] text-right" data-f="every" value="${esc(r.every ?? '')}" placeholder="例 100"><span>口ごと</span></div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span>範囲</span><input type="number" min="1" class="kr-f ${inp} w-[84px] text-right" data-f="from" value="${esc(r.from ?? '')}" placeholder="最初"><span>口目〜</span>
+            <input type="number" min="1" class="kr-f ${inp} w-[84px] text-right" data-f="until" value="${esc(r.until ?? '')}" placeholder="最後"><span>口目</span>
+          </div>
+          <select class="kr-f ${inp} w-full text-xs" data-f="anchor">
+            <option value="zero" ${r.anchor !== 'from' ? 'selected' : ''}>数え方: 口数の倍数(例 100,200,300…)</option>
+            <option value="from" ${r.anchor === 'from' ? 'selected' : ''}>数え方: 開始口数から数える(例 1000以降→1100,1200…)</option>
+          </select>
+        </div>`
+      : `<div class="mt-2"><input type="text" class="kr-f ${inp} w-full" data-f="counts" value="${esc(kiriCounts(r.counts).join(', ') || (typeof r.counts === 'string' ? r.counts : ''))}" placeholder="口数をカンマ区切りで(例 100, 500, 777)"></div>`}
+      <div class="flex gap-2 mt-2">
+        <div class="w-12 h-12 rounded-lg bg-slate-50 border overflow-hidden shrink-0 relative">
+          ${r.image
+            ? `<button type="button" class="kr-img-view w-full h-full block cursor-zoom-in relative" title="タップで拡大・ダウンロード・差し替え"><img src="${r.image}" class="w-full h-full object-cover"></button><input type="file" accept="image/*" class="kr-img hidden">`
+            : `<label class="absolute inset-0 cursor-pointer hover:bg-black/20 flex flex-col items-center justify-center text-slate-400"><i class="fas fa-image"></i><input type="file" accept="image/*" class="kr-img hidden"><span class="text-[9px] bg-black/60 text-white w-full text-center absolute bottom-0">画像</span></label>`}
+        </div>
+        <div class="flex-1 min-w-0 space-y-1.5">
+          <input type="text" class="kr-f w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-sm" data-f="name" value="${esc(r.name || '')}" placeholder="キリ番賞の景品名">
+          <div class="flex items-center gap-1.5">
+            <div class="flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white w-[110px]">
+              <input type="number" min="0" class="kr-f flex-1 min-w-0 px-2 py-1 text-right font-bold text-sm outline-none" data-f="points" value="${Number(r.points) || 0}">
+              <span class="text-[11px] text-slate-500 font-bold px-1.5 bg-slate-50 border-l self-stretch flex items-center">pt</span>
+            </div>
+            <label class="flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-bold cursor-pointer select-none ${ex ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-slate-100 border-slate-200 text-slate-400'}">
+              <input type="checkbox" class="kr-ex accent-emerald-600" ${ex ? 'checked' : ''}><i class="fas fa-right-left"></i>交換${ex ? '可' : '不可'}
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="kr-preview text-[10px] text-slate-500 mt-1.5 leading-snug">${kiriPreview(r, total)}</div>
+    </div>`
+  }
+  function kiriBoxHtml(o) {
+    const on = !!Number(o.kiri_enabled)
+    const rules = o.kiri_rules || []
+    const awards = state.kiriAwards || []
+    return `<div id="kiri-box" class="mt-3 rounded-xl border ${on ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200 bg-slate-50'} p-3">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-sm font-black text-slate-700"><i class="fas fa-bullseye mr-1 text-amber-500"></i>キリ番賞</span>
+        <div class="flex rounded-lg overflow-hidden border border-slate-300 text-xs font-bold">
+          <button type="button" class="kiri-toggle px-3 py-1.5 ${on ? 'bg-amber-500 text-white' : 'bg-white text-slate-500'}" data-v="1">あり</button>
+          <button type="button" class="kiri-toggle px-3 py-1.5 ${!on ? 'bg-slate-700 text-white' : 'bg-white text-slate-500'}" data-v="0">なし</button>
+        </div>
+      </div>
+      ${on ? `<div id="kiri-rules" class="space-y-2 mt-3">${rules.length ? rules.map((r, k) => kiriRuleHtml(r, k, o.total_tickets)).join('') : '<p class="text-xs text-slate-400">「ルールを追加」から条件を設定してください</p>'}</div>
+        <div class="flex gap-1.5 mt-2 flex-wrap">
+          <button type="button" class="kiri-add px-2.5 py-1.5 rounded-lg bg-amber-500 text-white font-bold text-xs" data-t="at"><i class="fas fa-plus mr-1"></i>指定口数ルール</button>
+          <button type="button" class="kiri-add px-2.5 py-1.5 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 font-bold text-xs" data-t="every"><i class="fas fa-plus mr-1"></i>○口ごとルール</button>
+        </div>
+        <div id="kiri-sum" class="text-[11px] font-bold text-amber-800 mt-2"></div>
+        ${awards.length ? `<details class="mt-2 text-[11px]"><summary class="cursor-pointer font-bold text-slate-600"><i class="fas fa-trophy mr-1 text-amber-500"></i>達成済み ${awards.length}件</summary>
+          <div class="mt-1 max-h-32 overflow-y-auto nice-scroll space-y-0.5">${awards.map(a => `<div class="flex justify-between gap-2 px-2 py-0.5 rounded bg-white border"><span class="font-bold">${yen(a.count_at)}口目</span><span class="truncate flex-1 text-right">${esc(a.name)}${a.points ? ` / ${pt(a.points)}pt` : ''}</span></div>`).join('')}</div></details>` : ''}
+        <p class="text-[10px] text-slate-400 mt-2">累計の消化口数が対象の口数に達した抽選に、景品とは別枠で自動排出されます(1回の抽選で複数該当すればすべて排出)。演出には影響せず、還元金額・還元率には含まれます。複数ルールを組み合わせて「1000口までは100口ごと+1000口以降は500口ごと」なども設定できます。確定後も変更でき、達成済みの口数は再排出されません。</p>` : ''}
+    </div>`
+  }
+  // 還元計算用: キリ番賞の合計pt・回数
+  function kiriTotals(o, total) {
+    if (!Number(o.kiri_enabled)) return { points: 0, times: 0 }
+    let points = 0, times = 0
+    for (const r of o.kiri_rules || []) { const n = kiriHits(r, 1, total).length; times += n; points += n * (Number(r.points) || 0) }
+    return { points, times }
+  }
+
   function renderEditor() {
     const o = state.current
     const editable = !o.id || o.status === 'draft'
@@ -413,6 +522,7 @@
             </div>
             <p class="text-[10px] text-slate-400 mt-2">最後の1口を引いた方に景品とは別枠で渡されます。演出には影響しませんが、還元金額・還元率には含まれます。${loLocked ? '<span class="text-fuchsia-600 font-bold ml-1">すでに確定・渡済みです。</span>' : '確定後も引き切るまでは変更できます。'}</p>` : ''}
           </div>
+          ${kiriBoxHtml(o)}
           <button id="save-basic" class="w-full mt-5 py-3 rounded-xl bg-slate-800 text-white font-black"><i class="fas fa-floppy-disk mr-2"></i>基本設定を保存</button>
           ${o.id && editable ? `<button id="publish-btn" class="w-full mt-3 py-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black text-lg"><i class="fas fa-rocket mr-2"></i>設定完了(番号を確定して公開)</button>
           <p class="text-xs text-slate-400 mt-2">※確定すると全番号にランダムで景品が割り振られ、以後変更できません。</p>` : ''}
@@ -472,13 +582,17 @@
       const sales = price * total
       const loEl = document.getElementById('lo-pts')
       const loPts = state.current.last_one_enabled ? (Number(loEl ? loEl.value : state.current.last_one_points) || 0) : 0
-      const payout = state.prizes.reduce((a, p) => a + (Number(p.points) || 0) * (Number(p.quantity) || 0), 0) + loPts
+      const kt = kiriTotals(state.current, total)
+      const kiriPts = kt.points
+      const payout = state.prizes.reduce((a, p) => a + (Number(p.points) || 0) * (Number(p.quantity) || 0), 0) + loPts + kiriPts
+      const ks = document.getElementById('kiri-sum'); if (ks) ks.innerHTML = kt.times ? `合計 ${yen(kt.times)}回排出予定 / ${pt(kiriPts)}pt` : ''
+      app.querySelectorAll('.kiri-rule').forEach(el => { const r = (state.current.kiri_rules || [])[Number(el.dataset.k)]; const pv = el.querySelector('.kr-preview'); if (r && pv) pv.innerHTML = kiriPreview(r, total) })
       const rate = pct(payout, sales)
       const winQty = state.prizes.filter(p => isWinRank(p.rank)).reduce((a, p) => a + (Number(p.quantity) || 0), 0)
       const rateColor = rate > 100 ? 'text-red-600' : rate >= 80 ? 'text-amber-600' : 'text-emerald-600'
       document.getElementById('payout-box').innerHTML = `
         <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">売上想定(金額×口数)</div><div class="text-lg font-black">¥${yen(sales)}</div></div>
-        <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">還元金額(Σ pt×口数${loPts ? '+ラストワン' : ''})</div><div class="text-lg font-black">${pt(payout)}<span class="text-xs text-slate-400 ml-1">pt</span></div>${loPts ? `<div class="text-[10px] text-fuchsia-600 font-bold">うちラストワン ${pt(loPts)}pt</div>` : ''}</div>
+        <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">還元金額(Σ pt×口数${loPts ? '+ラストワン' : ''}${kiriPts ? '+キリ番' : ''})</div><div class="text-lg font-black">${pt(payout)}<span class="text-xs text-slate-400 ml-1">pt</span></div>${loPts ? `<div class="text-[10px] text-fuchsia-600 font-bold">うちラストワン ${pt(loPts)}pt</div>` : ''}${kiriPts ? `<div class="text-[10px] text-amber-600 font-bold">うちキリ番 ${pt(kiriPts)}pt</div>` : ''}</div>
         <div class="rounded-xl border p-3 ${rate > 100 ? 'bg-red-50 border-red-300' : 'bg-slate-50'}"><div class="text-[11px] text-slate-500 font-bold">還元率</div><div class="text-lg font-black ${rateColor}">${sales ? rate.toFixed(1) : '－'}<span class="text-xs ml-0.5">%</span></div>${rate > 100 ? '<div class="text-[10px] text-red-600 font-bold">売上を超えています</div>' : ''}</div>
         <div class="rounded-xl bg-slate-50 border p-3"><div class="text-[11px] text-slate-500 font-bold">あたり率(演出青以上)</div><div class="text-lg font-black">${total ? pct(winQty, total).toFixed(2) : '－'}<span class="text-xs ml-0.5">%</span><span class="text-xs text-slate-400 ml-1">${yen(winQty)}口</span></div></div>`
       // 各行の小計・出現率
@@ -525,6 +639,41 @@
       state.current.total_tickets = Number(document.getElementById('o-total').value) || 0
     }
 
+    // キリ番賞
+    const kiriRules = () => (state.current.kiri_rules = state.current.kiri_rules || [])
+    const kiriRerender = () => { keepBasicInputs(); syncLastOne(); renderEditor() }
+    app.querySelectorAll('.kiri-toggle').forEach(b => b.onclick = () => {
+      state.current.kiri_enabled = Number(b.dataset.v)
+      if (state.current.kiri_enabled && kiriRules().length === 0) kiriRules().push({ id: kiriNewId(), type: 'at', counts: '', name: '', image: null, points: 0, exchangeable: 1 })
+      kiriRerender()
+    })
+    app.querySelectorAll('.kiri-add').forEach(b => b.onclick = () => {
+      kiriRules().push(b.dataset.t === 'every'
+        ? { id: kiriNewId(), type: 'every', every: '', from: '', until: '', anchor: 'zero', name: '', image: null, points: 0, exchangeable: 1 }
+        : { id: kiriNewId(), type: 'at', counts: '', name: '', image: null, points: 0, exchangeable: 1 })
+      kiriRerender()
+    })
+    app.querySelectorAll('.kiri-rule').forEach(el => {
+      const k = Number(el.dataset.k); const r = kiriRules()[k]; if (!r) return
+      el.querySelectorAll('.kr-f').forEach(inp => {
+        const f = inp.dataset.f
+        const apply = () => { r[f] = f === 'points' ? Math.max(0, Number(inp.value) || 0) : inp.value; updateQtyCheck() }
+        inp.oninput = apply; inp.onchange = apply
+      })
+      el.querySelector('.kr-type').onchange = e => { r.type = e.target.value; if (r.type === 'every' && !r.anchor) r.anchor = 'zero'; kiriRerender() }
+      el.querySelector('.kr-del').onclick = () => { if (!confirm(`キリ番賞 ルール${k + 1} を削除しますか?`)) return; kiriRules().splice(k, 1); kiriRerender() }
+      el.querySelector('.kr-ex').onchange = e => { r.exchangeable = e.target.checked ? 1 : 0; kiriRerender() }
+      const img = el.querySelector('.kr-img')
+      if (img) img.onchange = async e => {
+        if (!e.target.files[0]) return
+        toast('画像をアップロード中…')
+        try { r.image = await fileToDataUrl(e.target.files[0], 1200) } catch (err) { return toast(errMsg(err), true) }
+        kiriRerender()
+      }
+      const iv = el.querySelector('.kr-img-view')
+      if (iv && r.image) iv.onclick = () => imageViewer({ src: r.image, title: `キリ番賞: ${r.name || ''}`, filename: `キリ番賞_${safeName(r.name || '')}`, onReplace: img ? () => img.click() : null })
+    })
+
     // サムネアップロード
     document.getElementById('o-thumb').onchange = async e => {
       if (!e.target.files[0]) return
@@ -551,6 +700,17 @@
         payload.last_one_exchangeable = state.current.last_one_exchangeable ? 1 : 0
         if (payload.last_one_enabled && !payload.last_one_name.trim()) return toast('ラストワン賞の景品名を入力してください', true)
       }
+      payload.kiri_enabled = Number(state.current.kiri_enabled) ? 1 : 0
+      payload.kiri_rules = (state.current.kiri_rules || []).map(r => r.type === 'every'
+        ? { id: r.id, type: 'every', every: r.every, from: r.from, until: r.until, anchor: r.anchor || 'zero', name: r.name, image: r.image || null, points: Number(r.points) || 0, exchangeable: Number(r.exchangeable ?? 1) ? 1 : 0 }
+        : { id: r.id, type: 'at', counts: kiriCounts(r.counts), name: r.name, image: r.image || null, points: Number(r.points) || 0, exchangeable: Number(r.exchangeable ?? 1) ? 1 : 0 })
+      if (payload.kiri_enabled) {
+        if (payload.kiri_rules.length === 0) return toast('キリ番賞のルールを追加してください', true)
+        for (const [i, r] of payload.kiri_rules.entries()) {
+          if (!String(r.name || '').trim()) return toast(`キリ番賞 ルール${i + 1}: 景品名を入力してください`, true)
+          if (kiriHits(r, 1, payload.total_tickets).length === 0) return toast(`キリ番賞 ルール${i + 1}: 総口数の範囲内に対象の口数がありません`, true)
+        }
+      }
       try {
         if (state.current.id) {
           await api.put(`/api/admin/oripas/${state.current.id}`, payload)
@@ -559,6 +719,8 @@
           state.current.id = data.id
         }
         Object.assign(state.current, payload)
+        // サーバー側で正規化されたルール(ID等)を取り直す
+        try { const { data } = await api.get('/api/admin/oripas'); state.oripas = data.oripas; const fresh = data.oripas.find(x => x.id === state.current.id); if (fresh) state.current.kiri_rules = kiriParse(fresh.kiri_rules) } catch (e) { }
         toast('基本設定を保存しました')
         renderEditor()
       } catch (e) { toast(errMsg(e), true) }
