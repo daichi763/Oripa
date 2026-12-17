@@ -699,6 +699,13 @@ app.post('/api/oripas/:id/draw', async (c) => {
     if (o.kiri_enabled) {
       const rules = parseJson(o.kiri_rules, [])
       if (Array.isArray(rules) && rules.length) {
+        // 先に開始した(IDが小さい)同オリパの抽選がまだ番号登録中なら、登録完了を最大4秒待つ
+        // (同時抽選でキリ番の口数がずれるのを防ぐ。失敗した抽選はセッションごと削除されるので待ちは解消される)
+        for (let w = 0; w < 20; w++) {
+          const pend = await c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM draw_sessions s WHERE s.oripa_id=? AND s.id<? AND s.created_at > datetime('now','-60 seconds') AND NOT EXISTS (SELECT 1 FROM drawn_numbers d WHERE d.oripa_id=s.oripa_id AND d.session_id=s.id)").bind(id, sessionId).first<any>()
+          if (!(pend?.cnt > 0)) break
+          await new Promise(r => setTimeout(r, 200))
+        }
         const before = await c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM drawn_numbers WHERE oripa_id=? AND session_id<?').bind(id, sessionId).first<any>()
         const prev = Number(before?.cnt ?? 0)
         const hi = Math.min(o.total_tickets, prev + nums.length)
