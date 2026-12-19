@@ -310,6 +310,32 @@ app.post('/api/sessions/:id/tickets/complete', async (c) => {
   return c.json({ tickets })
 })
 
+// ---------- ドパドパクエスト連携: 接続テスト(サーバー間通信が通るかの確認。キーは送らないので記録は残らない) ----------
+const DQ_DEFAULT_BASE = 'https://c89d28bc-1868-465c-9039-9e3995ef5dd1.vip.gensparksite.com'
+app.get('/api/admin/dq/probe', async (c) => {
+  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
+  const base = ((await getSetting(c.env.DB, 'dq_api_base')) || DQ_DEFAULT_BASE).replace(/\/+$/, '')
+  const tryFetch = async (method: string, path: string, body?: string) => {
+    const t0 = Date.now()
+    try {
+      const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 10000)
+      const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body, signal: ctrl.signal })
+      clearTimeout(tm)
+      const text = (await res.text()).slice(0, 300)
+      return { path, method, status: res.status, ms: Date.now() - t0, body: text }
+    } catch (e: any) {
+      return { path, method, status: null, ms: Date.now() - t0, error: String(e?.message ?? e) }
+    }
+  }
+  const results = [
+    await tryFetch('POST', '/api/v1/draws', '{}'),
+    await tryFetch('GET', '/api/monitor/next')
+  ]
+  // 401(キーなし)や 200 が返れば到達できている。522/530・例外は基盤でブロックされている
+  const reachable = results.every(r => r.status !== null && r.status !== 522 && r.status !== 530 && r.status < 520)
+  return c.json({ base, reachable, results })
+})
+
 // ---------- catalog ----------
 app.get('/api/admin/catalog', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
