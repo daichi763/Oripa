@@ -455,3 +455,9 @@ body.front-body input, body.front-body textarea { -webkit-user-select: text; use
   text-shadow: 0 1px 3px rgba(0,0,0,.9);
   line-height: 1.2;
 }
+
+/* ドパドパクエスト(オリパの画面の中で動かす演出) */
+.dq-frame { position: fixed; inset: 0; width: 100vw; height: 100vh; border: 0; z-index: 96; background: #05070f; }
+.dq-frame.dq-hidden { visibility: hidden; pointer-events: none; z-index: -1; }
+.dq-skip { position: fixed; left: 10px; bottom: 10px; z-index: 97; padding: 6px 12px; border-radius: 10px; font-size: 12px; font-weight: 700; color: rgba(255,255,255,.75); background: rgba(15,23,42,.55); border: 1px solid rgba(255,255,255,.25); }
+.dq-skip:hover { color: #fff; background: rgba(15,23,42,.85); }

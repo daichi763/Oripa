@@ -281,7 +281,7 @@
             <div class="p-4">
               <h3 class="font-bold text-lg truncate">${esc(o.name)}</h3>
               <div class="text-sm text-slate-500 mt-1">¥${yen(o.price_per_ticket)}/口|全${yen(o.total_tickets)}口</div>
-              <div class="mt-2 text-sm font-bold ${remain === 0 ? 'text-red-600' : 'text-emerald-600'}">${yen(o.drawn_count)}口 消化/残り ${yen(remain)}口${o.last_one_enabled ? ` <span class="ml-2 px-1.5 py-0.5 rounded text-[10px] ${o.last_one_session_id ? 'bg-slate-200 text-slate-500' : 'bg-fuchsia-100 text-fuchsia-700'}"><i class="fas fa-flag-checkered mr-0.5"></i>ラストワン${o.last_one_session_id ? '済' : ''}</span>` : ''}${Number(o.kiri_enabled) ? ` <span class="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-700"><i class="fas fa-bullseye mr-0.5"></i>キリ番</span>` : ''}</div>
+              <div class="mt-2 text-sm font-bold ${remain === 0 ? 'text-red-600' : 'text-emerald-600'}">${yen(o.drawn_count)}口 消化/残り ${yen(remain)}口${o.last_one_enabled ? ` <span class="ml-2 px-1.5 py-0.5 rounded text-[10px] ${o.last_one_session_id ? 'bg-slate-200 text-slate-500' : 'bg-fuchsia-100 text-fuchsia-700'}"><i class="fas fa-flag-checkered mr-0.5"></i>ラストワン${o.last_one_session_id ? '済' : ''}</span>` : ''}${Number(o.kiri_enabled) ? ` <span class="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-700"><i class="fas fa-bullseye mr-0.5"></i>キリ番</span>` : ''}${o.fx_mode === 'dq' ? ` <span class="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-indigo-100 text-indigo-700"><i class="fas fa-dragon mr-0.5"></i>ドパクエ</span>` : ''}</div>
               <div class="h-2 rounded-full bg-slate-200 mt-1.5 overflow-hidden"><div class="h-full bg-emerald-500" style="width:${o.total_tickets ? (o.drawn_count / o.total_tickets * 100) : 0}%"></div></div>
               <div class="flex gap-2 mt-4 flex-wrap">
                 <button class="edit-btn flex-1 px-3 py-2 rounded-lg bg-slate-800 text-white text-sm font-bold" data-id="${o.id}"><i class="fas fa-pen mr-1"></i>${o.status === 'draft' ? '編集' : '詳細・番号確認'}</button>
@@ -328,7 +328,7 @@
       if (o.status !== 'draft' && o.kiri_enabled) { try { const r = await api.get(`/api/admin/oripas/${id}/kiri-awards`); state.kiriAwards = r.data.awards } catch (e) { } }
       state.prizes = data.prizes.map(p => ({ kind: p.kind, name: p.name, image: p.image, rank: rankOf(p.rank), quantity: p.quantity, drawn: p.drawn, points: p.points || 0, tags: p.tags || '', exchangeable: p.exchangeable ?? 1 }))
     } else {
-      state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0, last_one_enabled: 0, last_one_name: '', last_one_image: null, last_one_points: 0, last_one_exchangeable: 1, kiri_enabled: 0, kiri_rules: [] }
+      state.current = { id: null, name: '', thumbnail: null, price_per_ticket: 500, total_tickets: 100, status: 'draft', drawn_count: 0, last_one_enabled: 0, last_one_name: '', last_one_image: null, last_one_points: 0, last_one_exchangeable: 1, kiri_enabled: 0, kiri_rules: [], fx_mode: 'video' }
       state.kiriAwards = null
       state.prizes = []
     }
@@ -458,6 +458,24 @@
         <p class="text-[10px] text-slate-400 mt-2">累計の消化口数が対象の口数に達した抽選に、景品とは別枠で自動排出されます(1回の抽選で複数該当すればすべて排出)。演出には影響せず、還元金額・還元率には含まれます。複数ルールを組み合わせて「1000口までは100口ごと+1000口以降は500口ごと」なども設定できます。確定後も変更でき、達成済みの口数は再排出されません。</p>` : ''}
     </div>`
   }
+  // ---------- 演出の種類(キリ番賞の直下) ----------
+  // ドパドパクエストは50pt未満の景品を表示できないため、景品構成に50pt未満が1つでもあれば選べない(50ちょうどはOK)
+  const DQ_MIN = 50
+  const dqBlocked = () => state.prizes.filter(p => (Number(p.points) || 0) < DQ_MIN)
+  function fxBoxHtml(o) {
+    const bad = dqBlocked()
+    const dq = o.fx_mode === 'dq' && bad.length === 0
+    const btn = (v, on, label, icon, dis) => `<button type="button" class="fx-mode flex-1 px-2 py-2 font-bold text-xs ${on ? (v === 'dq' ? 'bg-indigo-600 text-white' : 'bg-slate-700 text-white') : 'bg-white text-slate-500'} ${dis ? 'opacity-40 cursor-not-allowed' : ''}" data-v="${v}" ${dis ? 'disabled' : ''}><i class="fas ${icon} mr-1"></i>${label}</button>`
+    return `<div id="fx-box" class="mt-3 rounded-xl border ${dq ? 'border-indigo-300 bg-indigo-50/40' : 'border-slate-200 bg-slate-50'} p-3">
+      <span class="text-sm font-black text-slate-700"><i class="fas fa-clapperboard mr-1 text-indigo-500"></i>演出</span>
+      <div class="flex rounded-lg overflow-hidden border border-slate-300 mt-2 whitespace-nowrap">
+        ${btn('video', !dq, '動画演出', 'fa-film', false)}${btn('dq', dq, 'ドパドパクエスト', 'fa-dragon', bad.length > 0)}
+      </div>
+      ${bad.length ? `<p class="text-[10px] text-red-500 font-bold mt-2"><i class="fas fa-circle-exclamation mr-1"></i>${DQ_MIN}pt未満の景品があるため、ドパドパクエストは選べません(${bad.slice(0, 3).map(p => esc(p.name || '名前なし') + ' ' + pt(p.points || 0) + 'pt').join('、')}${bad.length > 3 ? ` ほか${bad.length - 3}種` : ''})</p>`
+        : `<p class="text-[10px] text-slate-400 mt-2">${dq ? 'ドパドパクエスト: 抽選の確認ボタンを押すと、実施画面の中で冒険の演出が始まり、終わると結果一覧が出ます。冒険の最後の「総合」はその回の獲得ポイント合計(ラストワン賞・キリ番賞を含む)と一致します。' : '動画演出: 最高ランクに応じた演出動画を再生します(従来どおり)。'}確定後も変更できます。</p>`}
+    </div>`
+  }
+
   // 還元計算用: キリ番賞の合計pt・回数
   function kiriTotals(o, total) {
     if (!Number(o.kiri_enabled)) return { points: 0, times: 0 }
@@ -523,6 +541,7 @@
             <p class="text-[10px] text-slate-400 mt-2">最後の1口を引いた方に景品とは別枠で渡されます。演出には影響しませんが、還元金額・還元率には含まれます。${loLocked ? '<span class="text-fuchsia-600 font-bold ml-1">すでに確定・渡済みです。</span>' : '確定後も引き切るまでは変更できます。'}</p>` : ''}
           </div>
           ${kiriBoxHtml(o)}
+          ${fxBoxHtml(o)}
           <button id="save-basic" class="w-full mt-5 py-3 rounded-xl bg-slate-800 text-white font-black"><i class="fas fa-floppy-disk mr-2"></i>基本設定を保存</button>
           ${o.id && editable ? `<button id="publish-btn" class="w-full mt-3 py-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black text-lg"><i class="fas fa-rocket mr-2"></i>設定完了(番号を確定して公開)</button>
           <p class="text-xs text-slate-400 mt-2">※確定すると全番号にランダムで景品が割り振られ、以後変更できません。</p>` : ''}
@@ -639,6 +658,13 @@
       state.current.total_tickets = Number(document.getElementById('o-total').value) || 0
     }
 
+    // 演出の種類
+    app.querySelectorAll('.fx-mode').forEach(b => b.onclick = () => {
+      if (b.disabled) return
+      state.current.fx_mode = b.dataset.v
+      keepBasicInputs(); syncLastOne(); renderEditor()
+    })
+
     // キリ番賞
     const kiriRules = () => (state.current.kiri_rules = state.current.kiri_rules || [])
     const kiriRerender = () => { keepBasicInputs(); syncLastOne(); renderEditor() }
@@ -700,6 +726,7 @@
         payload.last_one_exchangeable = state.current.last_one_exchangeable ? 1 : 0
         if (payload.last_one_enabled && !payload.last_one_name.trim()) return toast('ラストワン賞の景品名を入力してください', true)
       }
+      payload.fx_mode = state.current.fx_mode === 'dq' && dqBlocked().length === 0 ? 'dq' : 'video'
       payload.kiri_enabled = Number(state.current.kiri_enabled) ? 1 : 0
       payload.kiri_rules = (state.current.kiri_rules || []).map(r => r.type === 'every'
         ? { id: r.id, type: 'every', every: r.every, from: r.from, until: r.until, anchor: r.anchor || 'zero', name: r.name, image: r.image || null, points: Number(r.points) || 0, exchangeable: Number(r.exchangeable ?? 1) ? 1 : 0 }
@@ -842,7 +869,8 @@
     const savePrizes = async () => {
       if (!state.current.id) { toast('先に基本設定を保存してください', true); return false }
       try {
-        await api.put(`/api/admin/oripas/${state.current.id}/prizes`, { prizes: state.prizes })
+        const { data } = await api.put(`/api/admin/oripas/${state.current.id}/prizes`, { prizes: state.prizes })
+        if (data && data.fxReverted) { state.current.fx_mode = 'video'; toast(data.warning, true); keepBasicInputs(); syncLastOne(); renderEditor() }
         return true
       } catch (e) { toast(errMsg(e), true); return false }
     }

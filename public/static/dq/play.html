@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0f24">
+<title>ドパドパクエスト for オリパ</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" type="image/png" href="/static/dq/img/icon.png">
+<link rel="apple-touch-icon" href="/static/dq/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=Noto+Sans+JP:wght@500;700;900&family=Reggae+One&family=Shippori+Mincho:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/dq/css/style.css?v=a33d1d4">
+<style>.dq-embed .tt-foot,.dq-embed .tt-test{display:none!important}.dq-embed #ttStart{display:none!important}</style>
+</head>
+<body class="dq-embed">
+<div class="stage">
+<main class="phone monitor" id="phone">
+
+  <div class="scene" id="sceneWrap">
+    <canvas id="scene" width="320" height="180"></canvas>
+    <div class="scene-ui">
+      <div class="chap" id="chap"></div>
+      <div class="hpbar hp-hero" id="hpHero" hidden><span></span><i><b></b></i></div>
+      <div class="hpbar hp-enemy" id="hpEnemy" hidden><span></span><i><b></b></i></div>
+      <div class="rate vs" id="rate" hidden><small id="vsK"></small><div class="vs-row"><p class="vs-side vs-hero" id="vsHero"></p><b class="vs-mark">VS</b><p class="vs-side vs-boss" id="vsBoss"></p></div></div>
+      <div class="pops" id="pops"></div>
+      <div class="banner" id="banner"><small></small><b></b></div>
+      <div class="route" id="route"><span id="route1"></span><span id="route2"></span></div>
+    </div>
+    <div class="rise" id="riseCut" aria-hidden="true"><div class="rise-beat"></div><div class="rise-hero" id="riseHero"></div><svg class="rise-ecg" viewBox="0 0 200 40" preserveAspectRatio="none"><path d="M0 20 H70 L78 20 L84 6 L92 34 L98 14 L104 20 H200"/></svg><p class="rise-msg" id="riseMsg"></p><b class="rise-tap">画面をタップして復活！</b></div>
+    <button class="spd" id="spdBtn" type="button" aria-label="速さを切り替える">×1</button>
+    <button class="snd" id="sndBtn" type="button" aria-label="音を切り替える"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path class="snd-on" d="M16 8.5a5 5 0 010 7M18.5 6a8.5 8.5 0 010 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path class="snd-off" d="M16.5 9.5l5 5m0-5l-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+  </div>
+
+  <section class="info" id="info">
+    <div class="msg" id="msg"><p id="msgText"></p></div>
+    <div class="equip" id="equip">
+      <div class="eq eq-weapon" id="eqWeapon"><i class="ico"></i><span>武器なし</span></div>
+      <div class="eq eq-party" id="eqParty"></div>
+      <div class="eq eq-items" id="eqItems"></div>
+    </div>
+    <footer class="console" id="console">
+    <div class="total"><span>総合</span><b id="totalNum">0</b><i id="totalDelta"></i></div>
+    <button class="spin" id="mainBtn" type="button"><i class="spin-ring"></i><span id="mainLabel">回す</span></button>
+    <div class="left"><span id="leftK">のこり</span><b id="leftNum">30</b></div>
+    </footer>
+  </section>
+
+  <section class="pane pane-title is-on" id="paneTitle">
+    <h1 class="tt-logo" aria-label="ドパドパクエスト for オリパ"><span aria-hidden="true" data-t="ドパドパ"><i>ドパドパ</i></span><span aria-hidden="true" data-t="クエスト"><i>クエスト</i></span></h1>
+    <p class="tt-for" data-t="for オリパ">for オリパ</p>
+    <div class="tt-state" id="ttState" data-state="wait">
+      <p class="tt-msg" id="ttMsg">サーバーに接続しています…</p>
+      <button class="btn-main" id="ttStart" type="button" hidden><b>冒険スタート</b><small id="ttNo"></small></button>
+    </div>
+    <form class="tt-test" id="ttTest" hidden autocomplete="off">
+      <label>確認用: ポイント数 <input id="ttPts" type="number" min="50" step="1" value="1000"></label>
+      <button class="btn" type="submit">この点数で見せる</button>
+    </form>
+    <p class="tt-foot">店員さんが「冒険スタート」を押すと始まります。</p>
+  </section>
+
+  <section class="pane pane-slot" id="paneSlot">
+    <div class="cab" id="cab">
+      <div class="cab-rush" id="rushTag"></div>
+      <div class="reels" id="reels"></div>
+      <div class="pat-frame" id="patFrame"></div>
+      <div class="combo" id="combo"><div class="combo-ico" id="comboIco"></div><p id="comboText"></p></div>
+    </div>
+  </section>
+
+  <section class="pane pane-origin" id="paneOrigin">
+    <p class="og-k">素性スロット</p>
+    <p class="og-lead" id="ogLead"></p>
+    <div class="og-reel" id="ogReel">
+      <div class="og-ico" id="ogIco"></div>
+      <div class="og-txt"><span class="og-tier" id="ogTier"></span><b class="og-name" id="ogName"></b></div>
+    </div>
+    <div class="og-info" id="ogInfo">
+      <div class="og-stats" id="ogStats"></div>
+      <dl class="og-lines" id="ogLines"></dl>
+    </div>
+  </section>
+
+  <section class="pane pane-fork" id="paneFork">
+    <p class="fork-k" id="forkK"></p>
+    <h2 class="fork-title" id="forkTitle"></h2>
+    <p class="fork-lead" id="forkLead"></p>
+    <div class="fork-cards">
+      <button class="fcard" id="fcardA" type="button" data-pick="0" data-kind="safe"><span class="fcard-img" id="forkImgA"></span><span class="fcard-tag" id="forkTagA"></span><b id="forkNameA"></b><span class="fcard-lines" id="forkLinesA"></span></button>
+      <button class="fcard" id="fcardB" type="button" data-pick="1" data-kind="risk"><span class="fcard-img" id="forkImgB"></span><span class="fcard-tag" id="forkTagB"></span><b id="forkNameB"></b><span class="fcard-lines" id="forkLinesB"></span></button>
+    </div>
+    <p class="fork-foot" id="forkFoot">どちらの道へ進む…？</p>
+  </section>
+
+
+
+  <div class="get" id="get" hidden>
+    <div class="get-in" id="getIn">
+      <div class="get-rays"></div>
+      <p class="get-k" id="getK"></p>
+      <div class="get-ico" id="getIco"></div>
+      <h3 class="get-name" id="getName"></h3>
+      <p class="get-sub" id="getSub"></p>
+      <p class="get-note" id="getNote"></p>
+    </div>
+  </div>
+
+  <section class="result" id="result" hidden>
+    <div class="res-in">
+      <div class="res-prize" id="resPrize">
+        <p class="res-k">獲得した景品</p>
+        <div class="res-img"><img id="resPrizeImg" alt="" hidden></div>
+        <h2 class="res-name" id="resPrizeName"></h2>
+        <p class="res-pts"><b id="resPoints">0</b><span>pt</span></p>
+        <p class="res-line" id="resLine"></p>
+        <p class="res-no" id="resNo"></p>
+        <button class="btn res-close" id="resClose" type="button">結果一覧へ</button>
+      </div>
+      <div class="card-wrap"><div class="card" id="card"><canvas id="cardCv" width="880" height="1168"></canvas><i class="card-holo"></i></div></div>
+    </div>
+  </section>
+
+  <canvas class="fx" id="fx" aria-hidden="true"></canvas>
+  <div class="ov" aria-hidden="true">
+    <div class="ov-rays" id="ovRays"></div>
+    <div class="ov-ring" id="ovRing"></div>
+    <div class="ov-flash" id="ovFlash"></div>
+    <div class="ov-edge" id="ovEdge"></div>
+    <div class="ov-black" id="ovBlack"></div>
+    <div class="ov-frost" id="ovFrost"><i></i><i></i></div>
+    <div class="ov-starboom" id="ovStarBoom"></div>
+    <div class="ov-star" id="ovStar"></div>
+    <div class="ov-word" id="ovWord"><b></b><small></small></div>
+  </div>
+  <div class="pushcut" id="pushCut" aria-hidden="true"><span class="pushcut-chr" id="pushChr"></span><b>Push!!</b></div>
+  <div class="toast" id="toast"></div>
+
+  <div class="offline" id="offline">通信待ち… 自動でつなぎ直しています</div>
+</main>
+</div>
+<script src="/static/dq/audio/manifest.js?v=a33d1d4"></script>
+<script src="/static/dq/js/atlas.js?v=a33d1d4"></script>
+<script src="/static/dq/js/trim.js?v=a33d1d4"></script>
+<script src="/static/dq/js/data.js?v=a33d1d4"></script>
+<script src="/static/dq/js/balance.js?v=a33d1d4"></script>
+<script src="/static/dq/js/engine.js?v=a33d1d4"></script>
+<script src="/static/dq/js/oripa.js?v=a33d1d4"></script>
+<script src="/static/dq/js/audio.js?v=a33d1d4"></script>
+<script src="/static/dq/js/scene.js?v=a33d1d4"></script>
+<script src="/static/dq/js/fx.js?v=a33d1d4"></script>
+<script src="/static/dq/js/ui.js?v=a33d1d4"></script>
+<script src="/static/dq/js/card.js?v=a33d1d4"></script>
+<script src="/static/dq/dq-net.js?v=a33d1d4"></script>
+<script src="/static/dq/js/game.js?v=a33d1d4"></script>
+<script src="/static/dq/dq-embed.js?v=a33d1d4"></script>
+</body>
+</html>

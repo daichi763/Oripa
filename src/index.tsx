@@ -155,6 +155,15 @@ function kiriHits(rule: any, lo: number, hi: number): number[] {
   }
   return out
 }
+// ---------- 演出の種類(オリパごと) ----------
+// 'video' = 動画演出(従来) / 'dq' = ドパドパクエスト。ドパクエは50pt未満の景品を表示できないため、景品構成に50pt未満があれば選べない
+const DQ_MIN_POINTS = 50
+const normFxMode = (v: any) => (v === 'dq' ? 'dq' : 'video')
+async function dqBlockers(db: D1Database, oripaId: number): Promise<number> {
+  const r = await db.prepare('SELECT COUNT(*) AS n FROM oripa_prizes WHERE oripa_id=? AND points<?').bind(oripaId, DQ_MIN_POINTS).first<any>()
+  return Number(r?.n ?? 0)
+}
+const dqErr = (n: number) => `ドパドパクエストは${DQ_MIN_POINTS}pt未満の景品を表示できません(${DQ_MIN_POINTS}pt未満の景品が${n}種類あります)。動画演出を選ぶか、景品のポイントを見直してください`
 const parseJson = (s: any, def: any) => { if (!s) return def; try { return JSON.parse(s) } catch { return def } }
 // タグ: 配列 or カンマ/空白区切り文字列 → 正規化したカンマ区切り(重複除去・最大20個・各30文字)
 const normTags = (t: any): string => {
@@ -310,32 +319,6 @@ app.post('/api/sessions/:id/tickets/complete', async (c) => {
   return c.json({ tickets })
 })
 
-// ---------- ドパドパクエスト連携: 接続テスト(サーバー間通信が通るかの確認。キーは送らないので記録は残らない) ----------
-const DQ_DEFAULT_BASE = 'https://c89d28bc-1868-465c-9039-9e3995ef5dd1.vip.gensparksite.com'
-app.get('/api/admin/dq/probe', async (c) => {
-  if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
-  const base = ((await getSetting(c.env.DB, 'dq_api_base')) || DQ_DEFAULT_BASE).replace(/\/+$/, '')
-  const tryFetch = async (method: string, path: string, body?: string) => {
-    const t0 = Date.now()
-    try {
-      const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 10000)
-      const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body, signal: ctrl.signal })
-      clearTimeout(tm)
-      const text = (await res.text()).slice(0, 300)
-      return { path, method, status: res.status, ms: Date.now() - t0, body: text }
-    } catch (e: any) {
-      return { path, method, status: null, ms: Date.now() - t0, error: String(e?.message ?? e) }
-    }
-  }
-  const results = [
-    await tryFetch('POST', '/api/v1/draws', '{}'),
-    await tryFetch('GET', '/api/monitor/next')
-  ]
-  // 401(キーなし)や 200 が返れば到達できている。522/530・例外は基盤でブロックされている
-  const reachable = results.every(r => r.status !== null && r.status !== 522 && r.status !== 530 && r.status < 520)
-  return c.json({ base, reachable, results })
-})
-
 // ---------- catalog ----------
 app.get('/api/admin/catalog', async (c) => {
   if (!(await adminAuth(c))) return c.json({ error: 'unauthorized' }, 401)
@@ -395,8 +378,8 @@ app.post('/api/admin/oripas', async (c) => {
   const kr = normKiriRules(body.kiri_rules, total)
   if (kiriEnabled && kr.error) return c.json({ error: kr.error }, 400)
   if (kiriEnabled && kr.rules.length === 0) return c.json({ error: 'キリ番賞が「あり」ですがルールが未設定です' }, 400)
-  const r = await c.env.DB.prepare('INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable,kiri_enabled,kiri_rules) VALUES (?,?,?,?,\'draft\',?,?,?,?,?,?,?)')
-    .bind(name, thumbnail || null, Number(price_per_ticket) || 0, total, lo.enabled, lo.name, lo.image, lo.points, lo.exchangeable, kiriEnabled, kr.error ? null : JSON.stringify(kr.rules)).run()
+  const r = await c.env.DB.prepare('INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable,kiri_enabled,kiri_rules,fx_mode) VALUES (?,?,?,?,\'draft\',?,?,?,?,?,?,?,?)')
+    .bind(name, thumbnail || null, Number(price_per_ticket) || 0, total, lo.enabled, lo.name, lo.image, lo.points, lo.exchangeable, kiriEnabled, kr.error ? null : JSON.stringify(kr.rules), normFxMode(body.fx_mode)).run()
   return c.json({ id: r.meta.last_row_id })
 })
 
@@ -432,6 +415,12 @@ app.put('/api/admin/oripas/:id', async (c) => {
     const kr = normKiriRules(o.kiri_rules, total)
     if (kr.error) return c.json({ error: kr.error }, 400)
   }
+  // 演出の種類(確定後も変更可)
+  if (body.fx_mode !== undefined) {
+    const mode = normFxMode(body.fx_mode)
+    if (mode === 'dq') { const n = await dqBlockers(c.env.DB, id); if (n > 0) return c.json({ error: dqErr(n) }, 400) }
+    stmts.push(c.env.DB.prepare('UPDATE oripas SET fx_mode=? WHERE id=?').bind(mode, id))
+  }
   await c.env.DB.batch(stmts)
   return c.json({ ok: true })
 })
@@ -457,8 +446,8 @@ app.post('/api/admin/oripas/:id/duplicate', async (c) => {
   if (!o) return c.json({ error: 'not found' }, 404)
   const body = await c.req.json().catch(() => ({}))
   const name = String(body?.name || `${o.name} のコピー`).slice(0, 100)
-  const r = await c.env.DB.prepare("INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable,kiri_enabled,kiri_rules) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?)")
-    .bind(name, o.thumbnail, o.price_per_ticket, o.total_tickets, o.last_one_enabled ?? 0, o.last_one_name ?? null, o.last_one_image ?? null, o.last_one_points ?? 0, o.last_one_exchangeable ?? 1, o.kiri_enabled ?? 0, o.kiri_rules ?? null).run()
+  const r = await c.env.DB.prepare("INSERT INTO oripas (name,thumbnail,price_per_ticket,total_tickets,status,last_one_enabled,last_one_name,last_one_image,last_one_points,last_one_exchangeable,kiri_enabled,kiri_rules,fx_mode) VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?,?)")
+    .bind(name, o.thumbnail, o.price_per_ticket, o.total_tickets, o.last_one_enabled ?? 0, o.last_one_name ?? null, o.last_one_image ?? null, o.last_one_points ?? 0, o.last_one_exchangeable ?? 1, o.kiri_enabled ?? 0, o.kiri_rules ?? null, normFxMode(o.fx_mode)).run()
   const newId = r.meta.last_row_id as number
   const prizes = (await c.env.DB.prepare('SELECT * FROM oripa_prizes WHERE oripa_id=? ORDER BY idx').bind(id).all<any>()).results
   if (prizes.length) {
@@ -490,8 +479,14 @@ app.put('/api/admin/oripas/:id/prizes', async (c) => {
     stmts.push(c.env.DB.prepare('INSERT INTO oripa_prizes (oripa_id,idx,kind,name,image,rank,quantity,points,tags,exchangeable) VALUES (?,?,?,?,?,?,?,?,?,?)')
       .bind(id, i, kindOf(rank), String(p.name || ''), p.image || null, rank, Math.max(0, Number(p.quantity) || 0), normPoints(p.points), normTags(p.tags), normBool(p.exchangeable)))
   })
+  // ドパドパクエストを選んでいるのに50pt未満の景品が入った → 動画演出に戻して知らせる
+  let fxReverted = false
+  if (normFxMode(o.fx_mode) === 'dq' && prizes.some(p => normPoints(p.points) < DQ_MIN_POINTS)) {
+    stmts.push(c.env.DB.prepare("UPDATE oripas SET fx_mode='video' WHERE id=?").bind(id))
+    fxReverted = true
+  }
   await c.env.DB.batch(stmts)
-  return c.json({ ok: true })
+  return c.json({ ok: true, fxReverted, warning: fxReverted ? `${DQ_MIN_POINTS}pt未満の景品があるため、演出を「動画演出」に戻しました` : undefined })
 })
 
 // publish: fix number assignment
@@ -753,7 +748,27 @@ app.post('/api/oripas/:id/draw', async (c) => {
     }
   } catch (e) { kiri = [] }
 
-  return c.json({ sessionId, results, bestRank, oripaName: o.name, lastOne, kiri })
+  // ドパドパクエスト: この回の合計ポイント・景品名(一番高い景品。複数なら「＋α」)・画像・種(seed)をここで確定して記録
+  let dq: any = null
+  try {
+    if (normFxMode(o.fx_mode) === 'dq' && !prizes.some((p: any) => normPoints(p.points) < DQ_MIN_POINTS)) {
+      const items: any[] = [
+        ...results.map(r => ({ name: r.name, image: r.image, points: Number(r.points) || 0, rank: r.rank })),
+        ...(lastOne ? [{ name: `ラストワン賞 ${lastOne.name}`, image: lastOne.image, points: Number(lastOne.points) || 0, rank: 0 }] : []),
+        ...kiri.map(k => ({ name: `キリ番賞 ${k.name}`, image: k.image, points: Number(k.points) || 0, rank: 0 }))
+      ]
+      const points = items.reduce((a, x) => a + x.points, 0)
+      if (points >= DQ_MIN_POINTS && points <= 9999999) {
+        const top = [...items].sort((a, b) => b.points - a.points || (b.rank || 0) - (a.rank || 0))[0]
+        const seed = crypto.getRandomValues(new Uint32Array(1))[0]
+        const nm = String(top?.name || '景品')
+        dq = { points, seed, name: (items.length > 1 ? `${nm.slice(0, 76)}＋α` : nm.slice(0, 80)), image: top?.image || null, count: items.length }
+        await c.env.DB.prepare('UPDATE draw_sessions SET dq=? WHERE id=?').bind(JSON.stringify(dq), sessionId).run()
+      }
+    }
+  } catch (e) { dq = null }
+
+  return c.json({ sessionId, results, bestRank, oripaName: o.name, lastOne, kiri, dq })
 })
 
 // ---------- 演出動画(FX videos) ----------
@@ -952,7 +967,8 @@ app.get('/api/sessions/:id', async (c) => {
   let tickets: any = null
   if (s.tickets) { try { tickets = JSON.parse(s.tickets); if (tickets.pending) tickets = null } catch { tickets = null } }
   const kiri = parseJson(s.kiri, [])
-  return c.json({ session: { ...s, results, lastOne, tickets, kiri: Array.isArray(kiri) ? kiri : [] } })
+  const dq = parseJson(s.dq, null)
+  return c.json({ session: { ...s, results, lastOne, tickets, kiri: Array.isArray(kiri) ? kiri : [], dq } })
 })
 
 export default app

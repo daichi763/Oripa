@@ -168,10 +168,11 @@
         </label>
         <div class="flex gap-3">
           <button id="modal-cancel" class="flex-1 py-4 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 font-bold text-lg">キャンセル</button>
-          <button id="modal-ok" class="flex-1 py-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-lg text-white">番号選択へ <i class="fas fa-arrow-right ml-1"></i></button>
+          <button id="modal-ok" class="flex-1 py-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 font-black text-lg text-white">${isDq(o) ? '確認へ' : '番号選択へ'} <i class="fas fa-arrow-right ml-1"></i></button>
         </div>
       </div>`
     document.body.appendChild(m)
+    if (isDq(o)) DQ.warm()  // ドパドパクエストの画面を先に読み込んでおく
     const cntInput = m.querySelector('#ticket-count')
     const updPrice = () => {
       let v = Math.max(1, Math.min(max, Number(cntInput.value) || 1))
@@ -196,8 +197,10 @@
       state.selected = new Set()
       state.page = 0
       state.sortMode = 'asc'
-      m.remove()
       SFX.ok()
+      // ドパドパクエストのオリパ: 番号はランダムで選び、「抽選する」の確認ボタンを出す
+      if (isDq(o)) { dqConfirm(m, count); return }
+      m.remove()
       renderSelect()
     }
   }
@@ -450,6 +453,133 @@
     return ov
   }
   function unlockScreen() { const ov = document.getElementById('screen-lock'); if (ov) ov.remove() }
+
+  // ---------- ドパドパクエスト(オリパの画面の中で動かす演出) ----------
+  const isDq = o => o && o.fx_mode === 'dq'
+  const DQ = (() => {
+    let frame = null, ready = false, waiters = [], handlers = null
+    window.addEventListener('message', ev => {
+      if (ev.origin !== location.origin || !ev.data || ev.data.src !== 'dq') return
+      const m = ev.data
+      if (m.type === 'dq:ready') { ready = true; waiters.splice(0).forEach(f => f()) }
+      if (handlers && handlers[m.type]) handlers[m.type](m)
+    })
+    function ensure() {
+      if (frame && document.body.contains(frame)) return frame
+      ready = false
+      frame = document.createElement('iframe')
+      frame.id = 'dq-frame'
+      frame.src = '/static/dq/play'
+      frame.setAttribute('allow', 'autoplay; fullscreen')
+      frame.className = 'dq-frame dq-hidden'
+      document.body.appendChild(frame)
+      return frame
+    }
+    const waitReady = (ms = 25000) => new Promise((res, rej) => {
+      if (ready) return res()
+      const t = setTimeout(() => rej(new Error('ドパドパクエストの読み込みに時間がかかっています')), ms)
+      waiters.push(() => { clearTimeout(t); res() })
+    })
+    function hide() {
+      if (!frame) return
+      try { frame.contentWindow.postMessage({ src: 'oripa', type: 'dq:stop' }, location.origin) } catch (e) { }
+      frame.classList.add('dq-hidden')
+      const sk = document.getElementById('dq-skip'); if (sk) sk.remove()
+      handlers = null
+    }
+    // 1回を見せる。結果画面の「結果一覧へ」/スキップ/エラーで resolve
+    async function play(draw) {
+      ensure()
+      await waitReady()
+      return new Promise(resolve => {
+        let done = false
+        const finish = reason => { if (done) return; done = true; hide(); resolve(reason) }
+        handlers = {
+          'dq:close': () => finish('close'),
+          'dq:error': m => { toast('演出でエラーが起きました。結果一覧を表示します', true); console.error('dq error', m.message); finish('error') }
+        }
+        frame.classList.remove('dq-hidden')
+        // 店員用: 演出を途中で終えて結果一覧へ(長押し不要・小さく左下に)
+        const sk = document.createElement('button')
+        sk.id = 'dq-skip'; sk.className = 'dq-skip'; sk.innerHTML = '<i class="fas fa-forward mr-1"></i>結果一覧へ'
+        sk.onclick = () => { if (confirm('演出を終えて結果一覧を表示しますか?')) finish('skip') }
+        document.body.appendChild(sk)
+        frame.contentWindow.postMessage({ src: 'oripa', type: 'dq:play', draw, muted: SFX.muted }, location.origin)
+        try { frame.focus() } catch (e) { }
+      })
+    }
+    return { warm: () => { ensure() }, play, hide }
+  })()
+  // 記録された1回(サーバーで確定済み)→ ドパクエに渡す形
+  const dqDraw = (sessionId, dq) => ({ id: sessionId, points: Number(dq.points), seed: Number(dq.seed) >>> 0, prize: { name: dq.name || '', image: dq.image ? new URL(dq.image, location.origin).href : '' } })
+
+  // 確認ステップ(店員入力モーダルの中を差し替え)
+  function dqConfirm(m, count) {
+    const o = state.current.oripa
+    const box = m.firstElementChild
+    box.innerHTML = `
+      <h2 class="text-2xl font-black text-indigo-600 mb-1"><i class="fas fa-dragon mr-2"></i>抽選の確認</h2>
+      <p class="text-slate-400 mb-6">番号はランダムで選ばれ、画面の中でドパドパクエストが始まります</p>
+      <div class="rounded-xl bg-slate-50 border border-slate-200 p-5 mb-6 text-center">
+        <div class="text-slate-600 font-bold truncate">${esc(o.name)}</div>
+        <div class="text-4xl font-black text-slate-800 mt-2">${yen(count)}<span class="text-xl ml-1">口</span></div>
+        <div class="text-xl font-bold text-amber-600 mt-1">合計 ¥${yen(count * o.price_per_ticket)}</div>
+      </div>
+      <div class="flex gap-3">
+        <button id="dq-cancel" class="flex-1 py-4 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 font-bold text-lg">キャンセル</button>
+        <button id="dq-go" class="flex-[2] py-4 rounded-xl bg-gradient-to-r from-indigo-600 to-fuchsia-600 font-black text-2xl text-white btn-glow"><i class="fas fa-play mr-2"></i>抽選する</button>
+      </div>`
+    box.querySelector('#dq-cancel').onclick = () => { SFX.tap(); m.remove() }
+    const go = box.querySelector('#dq-go')
+    const run = e => { e.preventDefault(); if (go.dataset.busy) return; go.dataset.busy = '1'; m.remove(); startDrawDq(count) }
+    go.addEventListener('pointerdown', run); go.addEventListener('click', run)
+  }
+
+  // ランダムで番号を選んで抽選 → ドパドパクエスト → 結果一覧
+  async function startDrawDq(count) {
+    if (state.drawing) return
+    state.drawing = true
+    lockScreen('抽選中…')
+    SFX.unlock()
+    const o = state.current.oripa
+    let res = null, lastErr = null
+    try {
+      // 番号の取り合い(他の端末と同時)になったら、選び直して最大3回まで
+      for (let attempt = 0; attempt < 3 && !res; attempt++) {
+        const { data: pick } = await axios.post(`/api/oripas/${o.id}/random`, { count, exclude: [] }, { timeout: 20000 })
+        if (!pick.numbers || pick.numbers.length < count) throw Object.assign(new Error('残りの番号が足りません'), { response: { data: { error: '残りの番号が足りません。口数を減らしてください' } } })
+        try {
+          const { data } = await axios.post(`/api/oripas/${o.id}/draw`, { password: state.drawPass, numbers: pick.numbers.slice(0, count) }, { timeout: 30000 })
+          res = data
+        } catch (e) { lastErr = e; if (e.response?.status !== 409) throw e }
+      }
+      if (!res) throw lastErr || new Error('抽選に失敗しました')
+    } catch (e) {
+      unlockScreen(); state.drawing = false
+      toast(e.response?.data?.error || (e.code === 'ECONNABORTED' ? '通信がタイムアウトしました。もう一度お試しください' : '抽選に失敗しました'), true)
+      return openDetail(o.id)
+    }
+    state.lastResult = res
+    state.view = 'fx'
+    app.innerHTML = `<div class="w-full h-full flex items-center justify-center bg-black text-white">
+      <div class="text-center"><i class="fas fa-circle-notch fa-spin text-5xl mb-4"></i><div class="text-2xl font-black">冒険の準備中…</div></div></div>`
+    try {
+      if (res.dq) {
+        unlockScreen()
+        await DQ.play(dqDraw(res.sessionId, res.dq))
+        res.fx = { dq: true }
+      } else {
+        // 念のため: ドパクエの対象外になった回は動画演出
+        const fx = await VideoFX.play({ bestRank: res.bestRank }).catch(() => ({ played: false }))
+        res.fx = fx && fx.played ? { videoId: fx.video.id, usedRank: fx.usedRank } : { videoId: null, usedRank: null }
+      }
+    } catch (e) {
+      DQ.hide()
+      toast(e.message || '演出を表示できませんでした。結果一覧を表示します', true)
+      res.fx = { dq: !!res.dq }
+    } finally { unlockScreen(); state.drawing = false }
+    renderResult(res)
+  }
 
   async function startDraw() {
     // 同期ガード: 2回目以降のタッチは即無視(API送信前に立てる)
@@ -705,7 +835,7 @@
     sortResults(res)
     curKiri = Array.isArray(res.kiri) ? res.kiri : []
     const best = res.bestRank
-    const canReplay = !!(res.fx && res.fx.videoId != null) || res.fx === undefined
+    const canReplay = !!res.dq || !!(res.fx && res.fx.videoId != null) || res.fx === undefined
     app.innerHTML = `
       ${muteBtn()}
       <div class="w-full h-full flex flex-col bg-gradient-to-b from-white via-slate-50 to-white">
@@ -736,6 +866,12 @@
     rb.onclick = async () => {
       if (rb.dataset.busy) return
       rb.dataset.busy = '1'; SFX.tap()
+      if (res.dq) {
+        // 同じ回(同じポイント・同じ種)なので、まったく同じ冒険をもう一度見せる
+        try { await DQ.play(dqDraw(res.sessionId, res.dq)) } catch (e) { DQ.hide(); toast(e.message || '演出を表示できませんでした', true) }
+        finally { delete rb.dataset.busy }
+        return
+      }
       lockScreen('演出を再生中…')
       try {
         // 抽選時に再生した同じ動画を再生。記録が無い(履歴から開いた等)場合は最高ランクに応じた動画
@@ -819,6 +955,12 @@
     const hb = document.getElementById('hist-replay-btn')
     hb.onclick = async () => {
       if (hb.dataset.busy) return
+      if (s.dq) {
+        hb.dataset.busy = '1'; SFX.tap()
+        try { await DQ.play(dqDraw(s.id, s.dq)) } catch (e) { DQ.hide(); toast(e.message || '演出を表示できませんでした', true) }
+        finally { delete hb.dataset.busy }
+        return
+      }
       hb.dataset.busy = '1'; SFX.tap(); lockScreen('演出を再生中…')
       try { const fx = await VideoFX.play({ bestRank: s.best_rank }); if (!fx.played) toast('演出動画を再生できませんでした', true) }
       finally { unlockScreen(); delete hb.dataset.busy }
