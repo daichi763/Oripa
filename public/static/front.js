@@ -104,7 +104,7 @@
     detailIdleTimer = setTimeout(() => {
       detailIdleTimer = null
       // 詳細画面のまま & 店員入力モーダルが開いていない場合のみ戻る
-      if (state.view === 'detail' && !document.getElementById('staff-modal')) renderList()
+      if (state.view === 'detail' && !document.getElementById('staff-modal') && !document.getElementById('winlist-modal')) renderList()
       else if (state.view === 'detail') armDetailIdle() // モーダル操作中は延長
     }, DETAIL_IDLE_MS)
   }
@@ -127,15 +127,61 @@
               <span class="${remain < o.total_tickets * .1 ? 'text-red-300' : 'text-emerald-300'}">残り ${yen(remain)}口</span>
             </div>
           </div>
+          <div class="shrink-0 flex items-end gap-4">
+          ${isDq(o) && winListOf(prizes).length ? `<button id="winlist-btn" class="shrink-0 px-7 py-6 rounded-2xl bg-white/95 hover:bg-white text-2xl font-black text-slate-800 border-2 border-amber-400 shadow-2xl"><i class="fas fa-crown mr-2 text-amber-500"></i>あたり一覧</button>` : ''}
           ${remain > 0 ? `<button id="buy-btn" class="btn-glow shrink-0 px-12 py-6 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-3xl font-black text-white border-2 border-white/80 shadow-2xl">
             <i class="fas fa-play mr-3"></i>購入して抽選する</button>`
           : `<div class="shrink-0 px-12 py-6 rounded-2xl bg-white text-3xl font-black text-red-500 border-4 border-red-400 shadow-lg">SOLD OUT</div>`}
+          </div>
         </div>
       </div>`
     bindMute()
-    document.getElementById('back-btn').onclick = () => { SFX.tap(); renderList() }
+    document.getElementById('back-btn').onclick = () => { SFX.tap(); document.getElementById('winlist-modal')?.remove(); renderList() }
     const bb = document.getElementById('buy-btn')
     if (bb) bb.onclick = () => { SFX.tap(); armDetailIdle(); staffModal() }
+    const wb = document.getElementById('winlist-btn')
+    if (wb) wb.onclick = () => { SFX.tap(); armDetailIdle(); winListModal() }
+  }
+  // ---------- あたり一覧(ドパドパクエストのオリパのみ・演出 赤以上・口数は出さない) ----------
+  const WIN_LIST_MIN_RANK = 4
+  const winListOf = prizes => (prizes || []).filter(p => p.kind === 'win' && Number(p.rank) >= WIN_LIST_MIN_RANK)
+  function winListModal() {
+    const o = state.current.oripa
+    const list = winListOf(state.current.prizes)  // 管理画面で決めた並び順(実施画面の表示順)のまま
+    const m = document.createElement('div')
+    m.id = 'winlist-modal'
+    m.className = 'fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-6'
+    m.innerHTML = `
+      <div class="bg-white border-2 border-amber-300 shadow-2xl rounded-2xl w-[1100px] max-w-full max-h-full flex flex-col overflow-hidden">
+        <div class="flex items-center justify-between gap-4 px-6 py-4 border-b border-amber-200">
+          <div class="min-w-0">
+            <h2 class="text-2xl font-black text-amber-600"><i class="fas fa-crown mr-2"></i>あたり一覧</h2>
+            <p class="text-slate-500 font-bold truncate">${esc(o.name)}</p>
+          </div>
+          <button id="winlist-close" class="shrink-0 px-6 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-lg"><i class="fas fa-xmark mr-2"></i>閉じる</button>
+        </div>
+        <div class="flex-1 overflow-y-auto nice-scroll p-6">
+          <div class="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+            ${list.map(p => {
+              const C = VideoFX.COLORS[p.rank] || VideoFX.COLORS[0]
+              return `<div class="rounded-xl overflow-hidden border-2 bg-white shadow-md" style="border-color:${dispC(p.rank)}">
+                <div class="aspect-square bg-slate-100 relative">
+                  ${p.image ? `<img src="${p.image}" class="w-full h-full object-cover" loading="lazy">` : '<div class="w-full h-full flex items-center justify-center text-5xl">🎁</div>'}
+                  <span class="absolute top-1.5 right-1.5 px-2 py-0.5 rounded text-xs font-black" style="background:${dispC(p.rank)};color:#fff">${C.label}</span>
+                </div>
+                <div class="p-2 text-center">
+                  <div class="text-sm font-bold truncate" style="color:${dispC(p.rank)}">${esc(p.name)}</div>
+                  ${Number(p.points) > 0 ? `<div class="text-xs font-black text-slate-500">${ptf(p.points)}pt</div>` : ''}
+                </div>
+              </div>`
+            }).join('')}
+          </div>
+        </div>
+      </div>`
+    document.body.appendChild(m)
+    const close = () => { SFX.tap(); m.remove() }
+    m.querySelector('#winlist-close').onclick = close
+    m.addEventListener('click', e => { if (e.target === m) close() })
   }
   // 詳細画面でのタップでタイマーを延長(操作中は戻らない)。モーダルは body 直下なので document で拾う
   document.addEventListener('pointerdown', () => { if (state.view === 'detail') armDetailIdle() }, { passive: true })
