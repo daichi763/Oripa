@@ -56,6 +56,11 @@ g = must_replace(g, '    idle: showIdle,\n',
 g = must_replace(g, '      setTimeout(showIdle, 2500);\n',
                  '      if (window.DQ_EMBED) window.DQ_EMBED.error(e); else setTimeout(showIdle, 2500);\n', 'game.js')
 open(gp, 'w', encoding='utf-8').write(g)
+# card.js: デモ再生のときは結果カードに「デモ(記録されません)」と出す
+cp = os.path.join(DST, 'js', 'card.js')
+c = open(cp, encoding='utf-8').read()
+c = must_replace(c, "(d.test ? '  テスト表示(記録されません)' : '')", "(d.demo ? '  デモ(記録されません)' : d.test ? '  テスト表示(記録されません)' : '')", 'card.js')
+open(cp, 'w', encoding='utf-8').write(c)
 
 # 4) 画面(HTML)を src/index.tsx の page から作る
 idx = open(os.path.join(SRC, 'src', 'index.tsx'), encoding='utf-8').read()

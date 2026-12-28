@@ -127,8 +127,9 @@
               <span class="${remain < o.total_tickets * .1 ? 'text-red-300' : 'text-emerald-300'}">残り ${yen(remain)}口</span>
             </div>
           </div>
-          <div class="shrink-0 flex items-end gap-4">
-          ${isDq(o) && winListOf(prizes).length ? `<button id="winlist-btn" class="shrink-0 px-7 py-6 rounded-2xl bg-white/95 hover:bg-white text-2xl font-black text-slate-800 border-2 border-amber-400 shadow-2xl"><i class="fas fa-crown mr-2 text-amber-500"></i>あたり一覧</button>` : ''}
+          <div class="shrink-0 flex items-end gap-3">
+          ${isDq(o) && demoPrizes(prizes).length ? `<button id="demo-btn" class="shrink-0 w-[84px] h-[64px] rounded-xl bg-slate-900/80 hover:bg-slate-900 text-white border border-white/60 shadow-xl flex flex-col items-center justify-center gap-1"><i class="fas fa-circle-play text-xl text-amber-300"></i><span class="text-xs font-black leading-none">デモ再生</span></button>` : ''}
+          ${isDq(o) && winListOf(prizes).length ? `<button id="winlist-btn" class="shrink-0 w-[110px] h-[88px] rounded-2xl bg-white/95 hover:bg-white text-slate-800 border-2 border-amber-400 shadow-2xl flex flex-col items-center justify-center gap-1.5"><i class="fas fa-crown text-2xl text-amber-500"></i><span class="text-base font-black leading-none">あたり一覧</span></button>` : ''}
           ${remain > 0 ? `<button id="buy-btn" class="btn-glow shrink-0 px-12 py-6 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-3xl font-black text-white border-2 border-white/80 shadow-2xl">
             <i class="fas fa-play mr-3"></i>購入して抽選する</button>`
           : `<div class="shrink-0 px-12 py-6 rounded-2xl bg-white text-3xl font-black text-red-500 border-4 border-red-400 shadow-lg">SOLD OUT</div>`}
@@ -141,6 +142,48 @@
     if (bb) bb.onclick = () => { SFX.tap(); armDetailIdle(); staffModal() }
     const wb = document.getElementById('winlist-btn')
     if (wb) wb.onclick = () => { SFX.tap(); armDetailIdle(); winListModal() }
+    const db = document.getElementById('demo-btn')
+    if (db) db.onclick = () => { SFX.tap(); playDemo() }
+  }
+  // ---------- デモ再生(ドパドパクエストのオリパのみ。抽選も記録もしない) ----------
+  // 必ず100口分を回し、1番のあたり(一番ポイントの高い景品)が必ず入る。残り99口は景品構成の口数の割合でランダムに選ぶ
+  const DEMO_TICKETS = 100
+  const demoPrizes = prizes => (prizes || []).filter(p => Number(p.quantity) > 0)
+  function buildDemoDraw() {
+    const prizes = demoPrizes(state.current.prizes)
+    if (!prizes.length) return null
+    const topIdx = prizes.map((p, i) => i).sort((a, b) => (Number(prizes[b].points) || 0) - (Number(prizes[a].points) || 0) || (Number(prizes[b].rank) || 0) - (Number(prizes[a].rank) || 0) || a - b)[0]
+    const top = prizes[topIdx]
+    const rnd = n => crypto.getRandomValues(new Uint32Array(1))[0] % n
+    const full = prizes.map(p => Number(p.quantity) || 0)
+    const counts = full.slice(); counts[topIdx]--          // 1番のあたりは1口確定
+    let left = counts.reduce((a, b) => a + b, 0)
+    let points = Number(top.points) || 0
+    for (let k = 0; k < DEMO_TICKETS - 1; k++) {
+      if (left <= 0) { for (let j = 0; j < counts.length; j++) counts[j] = full[j]; left = counts.reduce((a, b) => a + b, 0) } // 総口数が100口未満のオリパは補充して続ける
+      let r = rnd(left), j = 0
+      while (r >= counts[j]) { r -= counts[j]; j++ }
+      counts[j]--; left--
+      points += Number(prizes[j].points) || 0
+    }
+    points = Math.min(9999999, Math.max(50, points))
+    return { id: 'DEMO', points, seed: crypto.getRandomValues(new Uint32Array(1))[0], demo: true, prize: { name: `${String(top.name || '景品').slice(0, 76)}＋α`, image: top.image ? new URL(top.image, location.origin).href : '' } }
+  }
+  async function playDemo() {
+    if (state.demoBusy) return
+    const d = buildDemoDraw()
+    if (!d) return toast('景品が設定されていません', true)
+    state.demoBusy = true
+    clearDetailIdle()
+    state.view = 'demo'
+    lockScreen('デモの準備中…')
+    try {
+      await DQ.play(d, { demo: true, onShow: unlockScreen })
+    } catch (e) {
+      DQ.hide(); toast(e.message || 'デモを再生できませんでした', true)
+    } finally { unlockScreen(); state.demoBusy = false }
+    document.getElementById('winlist-modal')?.remove()
+    renderDetail()
   }
   // ---------- あたり一覧(ドパドパクエストのオリパのみ・演出 赤以上・口数は出さない) ----------
   const WIN_LIST_MIN_RANK = 4
@@ -531,10 +574,11 @@
       try { frame.contentWindow.postMessage({ src: 'oripa', type: 'dq:stop' }, location.origin) } catch (e) { }
       frame.classList.add('dq-hidden')
       const sk = document.getElementById('dq-skip'); if (sk) sk.remove()
+      const bd = document.getElementById('dq-demo-badge'); if (bd) bd.remove()
       handlers = null
     }
     // 1回を見せる。結果画面の「結果一覧へ」/スキップ/エラーで resolve
-    async function play(draw) {
+    async function play(draw, opts = {}) {
       ensure()
       await waitReady()
       return new Promise(resolve => {
@@ -547,10 +591,16 @@
         frame.classList.remove('dq-hidden')
         // 店員用: 演出を途中で終えて結果一覧へ(長押し不要・小さく左下に)
         const sk = document.createElement('button')
-        sk.id = 'dq-skip'; sk.className = 'dq-skip'; sk.innerHTML = '<i class="fas fa-forward mr-1"></i>結果一覧へ'
-        sk.onclick = () => { if (confirm('演出を終えて結果一覧を表示しますか?')) finish('skip') }
+        sk.id = 'dq-skip'; sk.className = 'dq-skip'; sk.innerHTML = opts.demo ? '<i class="fas fa-xmark mr-1"></i>デモを終了' : '<i class="fas fa-forward mr-1"></i>結果一覧へ'
+        sk.onclick = () => { if (opts.demo || confirm('演出を終えて結果一覧を表示しますか?')) finish('skip') }
         document.body.appendChild(sk)
-        frame.contentWindow.postMessage({ src: 'oripa', type: 'dq:play', draw, muted: SFX.muted }, location.origin)
+        if (opts.demo) {
+          const bd = document.createElement('div')
+          bd.id = 'dq-demo-badge'; bd.className = 'dq-demo-badge'; bd.innerHTML = '<i class="fas fa-circle-play mr-1"></i>デモ再生(100口・記録されません)'
+          document.body.appendChild(bd)
+        }
+        frame.contentWindow.postMessage({ src: 'oripa', type: 'dq:play', draw, demo: !!opts.demo, muted: SFX.muted }, location.origin)
+        if (opts.onShow) opts.onShow()
         try { frame.focus() } catch (e) { }
       })
     }

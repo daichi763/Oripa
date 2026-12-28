@@ -188,7 +188,7 @@
     ctx.fillText(muls ? '倍率 ' + muls : '', 46, 1136);
     const now = new Date(), z = (n) => String(n).padStart(2, '0');
     ctx.textAlign = 'right'; ctx.fillStyle = '#cfd6f5';
-    ctx.fillText(now.getFullYear() + '/' + z(now.getMonth() + 1) + '/' + z(now.getDate()) + ' ' + z(now.getHours()) + ':' + z(now.getMinutes()) + (d.test ? '  テスト表示(記録されません)' : ''), W - 44, 1136);
+    ctx.fillText(now.getFullYear() + '/' + z(now.getMonth() + 1) + '/' + z(now.getDate()) + ' ' + z(now.getHours()) + ':' + z(now.getMinutes()) + (d.demo ? '  デモ(記録されません)' : d.test ? '  テスト表示(記録されません)' : ''), W - 44, 1136);
     ctx.textAlign = 'left';
 
     // 枠

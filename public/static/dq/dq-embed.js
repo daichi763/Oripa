@@ -15,6 +15,7 @@
     if (m.type === 'dq:play' && m.draw) {
       try {
         if (A && typeof m.muted === 'boolean' && A.isMuted() !== m.muted) { A.setMute(m.muted); document.getElementById('phone').classList.toggle('is-muted', m.muted); }
+        const rc0 = document.getElementById('resClose'); if (rc0) rc0.textContent = m.demo ? '購入画面へ戻る' : '結果一覧へ';
         window.DQ_GAME.play(m.draw);
         post({ type: 'dq:start', id: m.draw.id });
       } catch (e) { window.DQ_EMBED.error(e); }
